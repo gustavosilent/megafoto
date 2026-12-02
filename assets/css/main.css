@@ -1,0 +1,39 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #__nuxt {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #050505;
+    color: #f8f9fa;
+    font-family: 'Inter', 'Geist', 'Helvetica Neue', sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+}
+
+.openseadragon-container {
+  background-color: #050505 !important;
+  touch-action: none !important;
+  outline: none !important;
+}
+
+.openseadragon-canvas {
+  outline: none !important;
+}
+
+@layer utilities {
+  /* Grotesca condensada de transmissão (placar + nome do torcedor) */
+  .font-condensed {
+    font-family: 'Archivo', 'Archivo Narrow', sans-serif;
+    font-stretch: 72%;
+    font-variation-settings: 'wdth' 72;
+  }
+}

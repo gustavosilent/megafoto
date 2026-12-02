@@ -1,0 +1,10 @@
+node_modules
+.nuxt
+.output
+.data
+.venv
+.env
+dist
+__pycache__
+.DS_Store
+*.log
