@@ -1,4 +1,4 @@
-import { openSync, readSync, closeSync, existsSync } from 'node:fs'
+import { openSync, readSync, closeSync, existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 function readJpegDimensions(filePath: string): { width: number; height: number } | null {
@@ -46,13 +46,33 @@ const PANORAMA_CANDIDATES = ['arena.jpg', 'sala.jpg']
 const panoramaFile =
   PANORAMA_CANDIDATES.find((file) => existsSync(resolve(process.cwd(), 'public', file))) ??
   'arena.jpg'
-const detectedPanorama = readJpegDimensions(resolve(process.cwd(), 'public', panoramaFile))
+
+function readTilesMeta(): { width: number; height: number } | null {
+  const metaPath = resolve(process.cwd(), 'photos', 'tiles', 'meta.json')
+  if (!existsSync(metaPath)) return null
+  try {
+    const meta = JSON.parse(readFileSync(metaPath, 'utf8'))
+    return meta.width > 0 && meta.height > 0 ? { width: meta.width, height: meta.height } : null
+  } catch {
+    return null
+  }
+}
+
+// photos/tiles/meta.json (gerado por scripts/generate_tiles.py) tem prioridade sobre public/arena.jpg.
+const detectedPanorama =
+  readTilesMeta() ?? readJpegDimensions(resolve(process.cwd(), 'public', panoramaFile))
 
 export default defineNuxtConfig({
   compatibilityDate: '2025-03-01',
   devtools: { enabled: false },
 
   modules: ['@nuxtjs/tailwindcss'],
+
+  // photos/ tem dezenas de milhares de tiles: não pode ser observada pelos watchers (EMFILE).
+  ignore: ['photos/**'],
+  watchers: { chokidar: { ignored: ['**/photos/**', '**/node_modules/**', '**/.git/**'] } },
+  vite: { server: { watch: { ignored: ['**/photos/**'] } } },
+  nitro: { watchOptions: { ignored: ['**/photos/**'] } },
 
   tailwindcss: {
     cssPath: '~/assets/css/main.css'
@@ -65,7 +85,7 @@ export default defineNuxtConfig({
 
   runtimeConfig: {
     databaseUrl: process.env.DATABASE_URL || '',
-    adminPassword: process.env.ADMIN_PASSWORD || process.env.NUXT_ADMIN_PASSWORD || '!@##gremio1903-theyZulEverKNOW',
+    adminPassword: process.env.ADMIN_PASSWORD || process.env.NUXT_ADMIN_PASSWORD,
     public: {
       megafoto: {
         imageWidth: Number(
@@ -86,7 +106,7 @@ export default defineNuxtConfig({
       htmlAttrs: {
         lang: 'pt-BR'
       },
-      title: 'MEGAFOTO // GRÊMIO 3 x 0 MIR — Arena do Grêmio',
+      title: 'GRÊMIO 360°',
       link: [
         { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
         { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' },
@@ -109,7 +129,7 @@ export default defineNuxtConfig({
         {
           name: 'description',
           content:
-            'Visualizador gigapixel interativo da Arena do Grêmio. Encontre-se na arquibancada, marque sua presença e gere seu pôster compartilhável.'
+            'Visualizador gigapixel interativo da torcida do Grêmio. Encontre-se na arquibancada, marque sua presença e gere seu pôster compartilhável.'
         }
       ]
     }
