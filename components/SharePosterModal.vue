@@ -1,11 +1,9 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
 import { getGigapixelBridge, useMegafotoState } from '~/composables/useMegafotoState'
-import type { FanTag, GigapixelConfig } from '~/types/megafoto'
+import type { FanTag, MatchConfig } from '~/types/megafoto'
 
-const { posterTag, siteTexts, setPosterTag } = useMegafotoState()
-const runtimeConfig = useRuntimeConfig()
-const megafotoCfg = runtimeConfig.public.megafoto as unknown as GigapixelConfig
+const { activeMatch, posterTag, resolvedTexts, setPosterTag } = useMegafotoState()
 const { $gsap } = useNuxtApp()
 
 const modalEl = ref<HTMLElement | null>(null)
@@ -61,7 +59,6 @@ function layoutWrappedLines(
     lines.push(current)
   }
 
-  // If remaining words exceeded maxLines, append ellipsis on last line
   const consumedWords = lines.join(' ').split(/\s+/).filter(Boolean).length
   if (consumedWords < words.length && lines.length > 0) {
     let last = lines[lines.length - 1] ?? ''
@@ -74,12 +71,12 @@ function layoutWrappedLines(
   return lines.slice(0, maxLines)
 }
 
-function loadImage(url: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
+function loadImage(url: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
     const img = new Image()
     img.crossOrigin = 'anonymous'
     img.onload = () => resolve(img)
-    img.onerror = reject
+    img.onerror = () => resolve(null)
     img.src = url
   })
 }
@@ -119,6 +116,94 @@ function drawCroppedRegion(
   }
 }
 
+async function renderTilesRegion(
+  ctx: CanvasRenderingContext2D,
+  match: Pick<MatchConfig, 'imageWidth' | 'imageHeight' | 'tileSize' | 'tilesBaseUrl' | 'wrapHorizontal'>,
+  centerXNorm: number,
+  centerYNorm: number,
+  cropWidthFraction: number,
+  dstX: number,
+  dstY: number,
+  dstW: number,
+  dstH: number
+): Promise<{ rendered: boolean; markerX: number; markerY: number }> {
+  const { imageWidth, imageHeight, tileSize, tilesBaseUrl, wrapHorizontal } = match
+  const maxZoom = Math.max(0, Math.ceil(Math.log2(Math.max(imageWidth, imageHeight) / tileSize)))
+  const baseCropW = Math.min(imageWidth, Math.max(tileSize, imageWidth * cropWidthFraction))
+  const desiredZ = maxZoom - Math.floor(Math.log2(Math.max(1, baseCropW / dstW)))
+  const z = Math.min(maxZoom, Math.max(0, desiredZ))
+
+  const scale = 1 / 2 ** (maxZoom - z)
+  const levelW = Math.max(1, Math.floor(imageWidth * scale))
+  const levelH = Math.max(1, Math.floor(imageHeight * scale))
+  const cols = Math.max(1, Math.ceil(levelW / tileSize))
+  const rows = Math.max(1, Math.ceil(levelH / tileSize))
+
+  const dstAspect = dstW / dstH
+  let cropW = Math.min(levelW, Math.max(120, levelW * cropWidthFraction))
+  let cropH = cropW / dstAspect
+  if (cropH > levelH) {
+    cropH = levelH
+    cropW = cropH * dstAspect
+  }
+
+  const focusX = centerXNorm * levelW
+  const focusY = centerYNorm * levelH
+  const startX = wrapHorizontal
+    ? focusX - cropW / 2
+    : Math.max(0, Math.min(levelW - cropW, focusX - cropW / 2))
+  const startY = Math.max(0, Math.min(levelH - cropH, focusY - cropH / 2))
+
+  const minTx = Math.floor(startX / tileSize)
+  const maxTx = Math.floor((startX + cropW) / tileSize)
+  const minTy = Math.max(0, Math.floor(startY / tileSize))
+  const maxTy = Math.min(rows - 1, Math.floor((startY + cropH) / tileSize))
+
+  const baseUrl = tilesBaseUrl.replace(/\/+$/, '')
+  const tileJobs: Array<Promise<{ tx: number; ty: number; img: HTMLImageElement | null }>> = []
+
+  for (let tx = minTx; tx <= maxTx; tx++) {
+    if (!wrapHorizontal && (tx < 0 || tx >= cols)) continue
+    const wrappedTx = wrapHorizontal ? ((tx % cols) + cols) % cols : tx
+    for (let ty = minTy; ty <= maxTy; ty++) {
+      const url = `${baseUrl}/${z}/${wrappedTx}/${ty}.jpg`
+      tileJobs.push(loadImage(url).then((img) => ({ tx, ty, img })))
+    }
+  }
+
+  const loaded = await Promise.all(tileJobs)
+  const validCount = loaded.filter((entry) => Boolean(entry.img)).length
+  if (validCount === 0) {
+    return { rendered: false, markerX: dstX + dstW / 2, markerY: dstY + dstH / 2 }
+  }
+
+  const scaleX = dstW / cropW
+  const scaleY = dstH / cropH
+
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(dstX, dstY, dstW, dstH)
+  ctx.clip()
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+
+  for (const { tx, ty, img } of loaded) {
+    if (!img) continue
+    const dx = dstX + (tx * tileSize - startX) * scaleX
+    const dy = dstY + (ty * tileSize - startY) * scaleY
+    const dw = img.naturalWidth * scaleX
+    const dh = img.naturalHeight * scaleY
+    ctx.drawImage(img, dx, dy, dw + 0.5, dh + 0.5)
+  }
+  ctx.restore()
+
+  return {
+    rendered: true,
+    markerX: dstX + ((focusX - startX) / cropW) * dstW,
+    markerY: dstY + ((focusY - startY) / cropH) * dstH
+  }
+}
+
 function drawTargetRing(ctx: CanvasRenderingContext2D, cx: number, cy: number, radius: number): void {
   ctx.save()
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)'
@@ -149,6 +234,7 @@ function drawTargetRing(ctx: CanvasRenderingContext2D, cx: number, cy: number, r
 }
 
 function drawBroadcastScoreboard(ctx: CanvasRenderingContext2D, canvasWidth: number): void {
+  const texts = resolvedTexts.value
   const topY = 58
   const boxH = 86
   const scoreW = 420
@@ -157,7 +243,6 @@ function drawBroadcastScoreboard(ctx: CanvasRenderingContext2D, canvasWidth: num
   const totalW = scoreW + gap + clockW
   const startX = (canvasWidth - totalW) / 2
 
-  // Card principal do placar (idêntico à tela principal)
   ctx.save()
   ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
   ctx.shadowBlur = 28
@@ -171,7 +256,6 @@ function drawBroadcastScoreboard(ctx: CanvasRenderingContext2D, canvasWidth: num
   drawRoundedRectPath(ctx, startX, topY, scoreW, boxH, 14)
   ctx.clip()
 
-  // Faixa azul Grêmio (esquerda) e branca (direita) chanfradas na base
   const barH = 5
   const barY = topY + boxH - barH
   ctx.fillStyle = '#009FE3'
@@ -198,17 +282,16 @@ function drawBroadcastScoreboard(ctx: CanvasRenderingContext2D, canvasWidth: num
   ctx.lineWidth = 1.5
   ctx.stroke()
 
-  // Tipografia do placar: dinâmica conforme painel admin
   ctx.save()
   ;(ctx as CanvasRenderingContext2D & { fontStretch?: string }).fontStretch = 'condensed'
   ctx.textBaseline = 'middle'
   const midY = topY + boxH / 2 - 2
   const parts = [
-    { text: siteTexts.value.homeTeam, font: '800 50px "Archivo", sans-serif', color: '#F8F9FA' },
-    { text: `  ${siteTexts.value.homeScore}  `, font: '800 50px "Archivo", sans-serif', color: '#F8F9FA' },
+    { text: texts.homeTeam, font: '800 50px "Archivo", sans-serif', color: '#F8F9FA' },
+    { text: `  ${texts.homeScore}  `, font: '800 50px "Archivo", sans-serif', color: '#F8F9FA' },
     { text: '×', font: '400 32px "Inter", sans-serif', color: 'rgba(255,255,255,0.5)' },
-    { text: `  ${siteTexts.value.awayScore}  `, font: '800 50px "Archivo", sans-serif', color: '#F8F9FA' },
-    { text: siteTexts.value.awayTeam, font: '800 50px "Archivo", sans-serif', color: '#F8F9FA' }
+    { text: `  ${texts.awayScore}  `, font: '800 50px "Archivo", sans-serif', color: '#F8F9FA' },
+    { text: texts.awayTeam, font: '800 50px "Archivo", sans-serif', color: '#F8F9FA' }
   ]
   const widths = parts.map((p) => {
     ctx.font = p.font
@@ -224,7 +307,6 @@ function drawBroadcastScoreboard(ctx: CanvasRenderingContext2D, canvasWidth: num
   })
   ctx.restore()
 
-  // Card do minuto [ 84' ]
   const clockX = startX + scoreW + gap
   ctx.save()
   ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
@@ -245,7 +327,7 @@ function drawBroadcastScoreboard(ctx: CanvasRenderingContext2D, canvasWidth: num
   ctx.fillStyle = 'rgba(248, 249, 250, 0.78)'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.fillText(`[ ${siteTexts.value.matchMinute} ]`, clockX + clockW / 2, topY + boxH / 2)
+  ctx.fillText(`[ ${texts.matchMinute} ]`, clockX + clockW / 2, topY + boxH / 2)
   ctx.restore()
 }
 
@@ -259,6 +341,8 @@ async function buildPoster(tag: FanTag): Promise<void> {
       await document.fonts.ready
     }
 
+    const match = activeMatch.value
+    const texts = resolvedTexts.value
     const width = 1080
     const height = 1350
     const canvas = document.createElement('canvas')
@@ -271,26 +355,17 @@ async function buildPoster(tag: FanTag): Promise<void> {
     ctx.fillRect(0, 0, width, height)
 
     const imageAspect =
-      megafotoCfg.imageWidth > 0 ? megafotoCfg.imageHeight / megafotoCfg.imageWidth : 3456 / 5184
+      match && match.imageWidth > 0 ? match.imageHeight / match.imageWidth : 0.4
     const centerXNorm = Math.min(1, Math.max(0, tag.x))
     const centerYNorm = Math.min(1, Math.max(0, tag.y / imageAspect))
 
-    let sourceImg: HTMLImageElement | null = null
-    try {
-      sourceImg = await loadImage(megafotoCfg.panoramaPreviewUrl || '/arena.jpg')
-    } catch {
-      sourceImg = null
-    }
-
     let bgMarker = { markerX: width * 0.34, markerY: height * 0.42 }
+    let previewImg: HTMLImageElement | null = null
 
-    if (sourceImg && sourceImg.naturalWidth > 0) {
-      // Fundo: recorte médio-próximo centrado no torcedor (mostra arquibancada + contexto)
-      bgMarker = drawCroppedRegion(
+    if (match) {
+      const tileBg = await renderTilesRegion(
         ctx,
-        sourceImg,
-        sourceImg.naturalWidth,
-        sourceImg.naturalHeight,
+        match,
         centerXNorm,
         centerYNorm,
         0.48,
@@ -299,7 +374,29 @@ async function buildPoster(tag: FanTag): Promise<void> {
         width,
         height
       )
-    } else {
+      if (tileBg.rendered) {
+        bgMarker = { markerX: tileBg.markerX, markerY: tileBg.markerY }
+      } else if (match.previewImageUrl) {
+        previewImg = await loadImage(match.previewImageUrl)
+        if (previewImg && previewImg.naturalWidth > 0) {
+          bgMarker = drawCroppedRegion(
+            ctx,
+            previewImg,
+            previewImg.naturalWidth,
+            previewImg.naturalHeight,
+            centerXNorm,
+            centerYNorm,
+            0.48,
+            0,
+            0,
+            width,
+            height
+          )
+        }
+      }
+    }
+
+    if (!previewImg && bgMarker.markerX === width * 0.34) {
       const osdCanvas = getGigapixelBridge()?.getCanvas()
       if (osdCanvas && osdCanvas.width > 0 && osdCanvas.height > 0) {
         bgMarker = drawCroppedRegion(
@@ -318,7 +415,6 @@ async function buildPoster(tag: FanTag): Promise<void> {
       }
     }
 
-    // Vinheta cinematográfica superior e inferior (sem sobrepor o centro)
     const topGrad = ctx.createLinearGradient(0, 0, 0, 290)
     topGrad.addColorStop(0, 'rgba(5, 5, 5, 0.88)')
     topGrad.addColorStop(1, 'rgba(5, 5, 5, 0)')
@@ -333,16 +429,13 @@ async function buildPoster(tag: FanTag): Promise<void> {
     ctx.fillStyle = bottomGrad
     ctx.fillRect(0, 620, width, height - 620)
 
-    // Placar broadcast fiel ao da tela principal
     drawBroadcastScoreboard(ctx, width)
 
-    // PiP Close-up (Zoom próximo de transmissão) — canto médio-superior direito
-    if (sourceImg && sourceImg.naturalWidth > 0) {
+    if (match) {
       const pipSize = 328
       const pipX = width - 64 - pipSize
       const pipY = 216
 
-      // Ponto no fundo + linha de conexão sutil (apenas se o ponto não estiver atrás do PiP)
       const markerInsidePip =
         bgMarker.markerX >= pipX - 24 &&
         bgMarker.markerX <= pipX + pipSize + 24 &&
@@ -362,7 +455,6 @@ async function buildPoster(tag: FanTag): Promise<void> {
         drawTargetRing(ctx, bgMarker.markerX, bgMarker.markerY, 18)
       }
 
-      // Sombra externa do quadro PiP
       ctx.save()
       ctx.shadowColor = 'rgba(0, 0, 0, 0.75)'
       ctx.shadowBlur = 34
@@ -372,18 +464,13 @@ async function buildPoster(tag: FanTag): Promise<void> {
       ctx.fill()
       ctx.restore()
 
-      // Recorte close-up focado no torcedor e rosto (~230px na imagem 5184px)
       ctx.save()
       drawRoundedRectPath(ctx, pipX, pipY, pipSize, pipSize, 22)
       ctx.clip()
-      ctx.imageSmoothingEnabled = true
-      ctx.imageSmoothingQuality = 'high'
 
-      const pipFocus = drawCroppedRegion(
+      let pipFocus = await renderTilesRegion(
         ctx,
-        sourceImg,
-        sourceImg.naturalWidth,
-        sourceImg.naturalHeight,
+        match,
         centerXNorm,
         centerYNorm,
         0.045,
@@ -393,14 +480,29 @@ async function buildPoster(tag: FanTag): Promise<void> {
         pipSize
       )
 
-      // Gradiente sutil na base do PiP para a legenda
+      if (!pipFocus.rendered && previewImg && previewImg.naturalWidth > 0) {
+        const res = drawCroppedRegion(
+          ctx,
+          previewImg,
+          previewImg.naturalWidth,
+          previewImg.naturalHeight,
+          centerXNorm,
+          centerYNorm,
+          0.045,
+          pipX,
+          pipY,
+          pipSize,
+          pipSize
+        )
+        pipFocus = { rendered: true, markerX: res.markerX, markerY: res.markerY }
+      }
+
       const pipGrad = ctx.createLinearGradient(0, pipY + pipSize - 82, 0, pipY + pipSize)
       pipGrad.addColorStop(0, 'rgba(5, 5, 5, 0)')
       pipGrad.addColorStop(1, 'rgba(5, 5, 5, 0.88)')
       ctx.fillStyle = pipGrad
       ctx.fillRect(pipX, pipY + pipSize - 82, pipSize, 82)
 
-      // Enquadramento sutil ao redor do rosto (sem ponto central para não tapar o torcedor)
       ctx.save()
       ctx.strokeStyle = 'rgba(0, 159, 227, 0.85)'
       ctx.lineWidth = 2
@@ -409,50 +511,57 @@ async function buildPoster(tag: FanTag): Promise<void> {
       ctx.stroke()
       ctx.restore()
 
-      // Micro-etiqueta do PiP
       ctx.font = '600 16px "IBM Plex Mono", monospace'
       ctx.fillStyle = '#009FE3'
       ctx.textAlign = 'left'
       ctx.textBaseline = 'bottom'
-      ctx.fillText('● ZOOM APROXIMADO', pipX + 18, pipY + pipSize - 16)
+      ctx.fillText(`● ${texts.posterZoomLabel.toUpperCase()}`, pipX + 18, pipY + pipSize - 16)
       ctx.restore()
 
-      // Borda glass + realce ciano
       drawRoundedRectPath(ctx, pipX, pipY, pipSize, pipSize, 22)
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)'
       ctx.lineWidth = 2
       ctx.stroke()
     }
 
-    // ---- Bloco tipográfico inferior calculado de baixo para cima (zero sobreposição) ----
+    const activeSponsorDefs = [texts.sponsor1, texts.sponsor2].filter(
+      (s) => Boolean(s && (s.image.trim() || s.text.trim()))
+    )
+    const sponsorAssets = await Promise.all(
+      activeSponsorDefs.map(async (s) => ({
+        text: s.text.trim(),
+        img: s.image.trim() ? await loadImage(s.image.trim()) : null
+      }))
+    )
+    const renderedSponsors = sponsorAssets.filter(
+      (entry) => Boolean((entry.img && entry.img.naturalWidth > 0) || entry.text)
+    )
+    const hasSponsors = renderedSponsors.length > 0
+
     const padX = 68
     const contentW = width - padX * 2
-    const footerLineY = 1244
+    const footerLineY = hasSponsors ? 1186 : 1244
 
-    // 1. Medir comentário (máx 3 linhas)
     ctx.font = 'italic 400 34px "Inter", sans-serif'
     const commentLines = layoutWrappedLines(ctx, `“${tag.comment}”`, contentW, 3)
     const commentLineH = 46
     const commentBlockH = commentLines.length * commentLineH
 
-    // 2. Medir nome do torcedor em Archivo condensada (máx 2 linhas)
     ;(ctx as CanvasRenderingContext2D & { fontStretch?: string }).fontStretch = 'condensed'
     ctx.font = '800 84px "Archivo", sans-serif'
     const nameLines = layoutWrappedLines(ctx, tag.name.toUpperCase(), contentW, 2)
     const nameLineH = 82
     const nameBlockH = nameLines.length * nameLineH
 
-    // 3. Medir altura do setor
     const sectorH = 30
     const gapSectorToName = 16
     const gapNameToComment = 24
-    const gapCommentToFooter = 44
+    const gapCommentToFooter = hasSponsors ? 34 : 44
 
     const commentTopY = footerLineY - gapCommentToFooter - commentBlockH
     const nameTopY = commentTopY - gapNameToComment - nameBlockH
     const sectorTopY = nameTopY - gapSectorToName - sectorH
 
-    // Desenhar Setor (azul Grêmio, condensado)
     ctx.save()
     ;(ctx as CanvasRenderingContext2D & { fontStretch?: string }).fontStretch = 'condensed'
     ctx.textAlign = 'left'
@@ -461,14 +570,12 @@ async function buildPoster(tag: FanTag): Promise<void> {
     ctx.font = '700 28px "Archivo", sans-serif'
     ctx.fillText(tag.sector.toUpperCase(), padX, sectorTopY)
 
-    // Desenhar Nome (branco, condensado extra-bold)
     ctx.fillStyle = '#F8F9FA'
     ctx.font = '800 84px "Archivo", sans-serif'
     nameLines.forEach((line, i) => {
       ctx.fillText(line, padX, nameTopY + i * nameLineH)
     })
 
-    // Desenhar Comentário (itálico Inter)
     ;(ctx as CanvasRenderingContext2D & { fontStretch?: string }).fontStretch = 'normal'
     ctx.fillStyle = 'rgba(248, 249, 250, 0.86)'
     ctx.font = 'italic 400 34px "Inter", sans-serif'
@@ -477,7 +584,6 @@ async function buildPoster(tag: FanTag): Promise<void> {
     })
     ctx.restore()
 
-    // Rodapé limpo: MEGAFOTO DALEVUELTA  |  ARENA DO GRÊMIO
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)'
     ctx.lineWidth = 1.5
     ctx.beginPath()
@@ -490,12 +596,94 @@ async function buildPoster(tag: FanTag): Promise<void> {
     ctx.font = '600 20px "IBM Plex Mono", monospace'
     ctx.fillStyle = '#F8F9FA'
     ctx.textAlign = 'left'
-    ctx.fillText(siteTexts.value.posterBrand.toUpperCase(), padX, footerLineY + 24)
+    ctx.fillText(texts.posterBrand.toUpperCase(), padX, footerLineY + (hasSponsors ? 18 : 24))
 
     ctx.fillStyle = 'rgba(248, 249, 250, 0.55)'
     ctx.textAlign = 'right'
-    ctx.fillText(siteTexts.value.posterVenue.toUpperCase(), width - padX, footerLineY + 24)
+    ctx.fillText(texts.posterVenue.toUpperCase(), width - padX, footerLineY + (hasSponsors ? 18 : 24))
     ctx.restore()
+
+    if (hasSponsors) {
+      const barY = 1246
+      const barH = 68
+      const barInnerPadX = 28
+      const barCenterY = barY + barH / 2
+
+      ctx.save()
+      drawRoundedRectPath(ctx, padX, barY, contentW, barH, 12)
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.04)'
+      ctx.fill()
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)'
+      ctx.lineWidth = 1
+      ctx.stroke()
+
+      const maxLogoH = 42
+      const maxLogoW = renderedSponsors.length === 1 ? 280 : 200
+      const logoTextGap = 12
+      const separatorGap = 52
+      const maxTextW = renderedSponsors.length === 1 ? 520 : 210
+
+      ctx.font = '500 18px "IBM Plex Mono", monospace'
+      const measuredItems = renderedSponsors.map((entry) => {
+        let drawW = 0
+        let drawH = 0
+        if (entry.img && entry.img.naturalWidth > 0 && entry.img.naturalHeight > 0) {
+          const ratio = Math.min(maxLogoW / entry.img.naturalWidth, maxLogoH / entry.img.naturalHeight)
+          drawW = entry.img.naturalWidth * ratio
+          drawH = entry.img.naturalHeight * ratio
+        }
+        let label = entry.text ? entry.text.toUpperCase() : ''
+        if (label && ctx.measureText(label).width > maxTextW) {
+          while (label.length > 3 && ctx.measureText(`${label}…`).width > maxTextW) {
+            label = label.slice(0, -1).trimEnd()
+          }
+          label = `${label}…`
+        }
+        const labelW = label ? ctx.measureText(label).width : 0
+        const itemW = drawW + (drawW > 0 && labelW > 0 ? logoTextGap : 0) + labelW
+        return { img: entry.img, drawW, drawH, label, labelW, itemW }
+      })
+
+      const totalItemsW =
+        measuredItems.reduce((sum, item) => sum + item.itemW, 0) +
+        (measuredItems.length > 1 ? separatorGap : 0)
+      const usableW = contentW - barInnerPadX * 2
+      let cursorX = padX + barInnerPadX + Math.max(0, (usableW - totalItemsW) / 2)
+
+      ctx.textBaseline = 'middle'
+      ctx.textAlign = 'left'
+      ctx.fillStyle = 'rgba(248, 249, 250, 0.82)'
+
+      measuredItems.forEach((item, idx) => {
+        if (idx > 0) {
+          const divX = cursorX + separatorGap / 2
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)'
+          ctx.lineWidth = 1
+          ctx.beginPath()
+          ctx.moveTo(divX, barCenterY - 14)
+          ctx.lineTo(divX, barCenterY + 14)
+          ctx.stroke()
+          cursorX += separatorGap
+        }
+
+        if (item.img && item.drawW > 0 && item.drawH > 0) {
+          ctx.drawImage(
+            item.img,
+            cursorX,
+            barCenterY - item.drawH / 2,
+            item.drawW,
+            item.drawH
+          )
+          cursorX += item.drawW + (item.labelW > 0 ? logoTextGap : 0)
+        }
+
+        if (item.label) {
+          ctx.fillText(item.label, cursorX, barCenterY + 1)
+          cursorX += item.labelW
+        }
+      })
+      ctx.restore()
+    }
 
     posterDataUrl.value = canvas.toDataURL('image/png')
   } finally {
@@ -524,13 +712,14 @@ watch(
 
 function downloadPoster(): void {
   if (!posterDataUrl.value || !posterTag.value || !import.meta.client) return
-  const slug = posterTag.value.name
+  const matchSlug = activeMatch.value?.slug || 'megafoto'
+  const userSlug = posterTag.value.name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '')
   const link = document.createElement('a')
   link.href = posterDataUrl.value
-  link.download = `megafoto-dalevuelta-${slug || 'torcedor'}.png`
+  link.download = `${matchSlug}-${userSlug || 'torcedor'}.png`
   link.click()
 }
 
@@ -553,7 +742,7 @@ function closePoster(): void {
       <div class="mb-3 flex items-center justify-between gap-2 sm:mb-4">
         <div class="min-w-0">
           <p class="font-mono text-[10px] uppercase tracking-widest text-[#009FE3]">
-            {{ siteTexts.posterBrand }} • POSTER
+            {{ resolvedTexts.posterBrand }} • POSTER
           </p>
           <h3 class="truncate font-condensed text-2xl font-extrabold uppercase leading-tight text-white">
             {{ posterTag.name }}
@@ -579,7 +768,7 @@ function closePoster(): void {
         <img
           v-else-if="posterDataUrl"
           :src="posterDataUrl"
-          :alt="`Poster Megafoto Dalevuelta de ${posterTag.name}`"
+          :alt="`Poster ${resolvedTexts.posterBrand} de ${posterTag.name}`"
           class="mx-auto block max-h-[60dvh] w-auto object-contain"
         />
       </div>
@@ -591,7 +780,7 @@ function closePoster(): void {
           class="flex-1 rounded-lg bg-[#009FE3] py-3 font-condensed text-base font-bold uppercase tracking-wide text-black transition-colors hover:bg-white disabled:opacity-50"
           @click="downloadPoster"
         >
-          BAIXAR POSTER PNG
+          {{ resolvedTexts.posterDownloadLabel }}
         </button>
         <button
           type="button"

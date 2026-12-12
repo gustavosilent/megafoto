@@ -1,47 +1,59 @@
-import { count, sql } from 'drizzle-orm'
-import { siteStats, tags } from '../../database/schema'
-import { getDb } from '../../utils/db'
-import { getLocalFanTagCount } from '../../utils/demoStore'
-import { incrementLocalVisitors } from '../../utils/statsStore'
+import { z } from 'zod'
+import {
+  getDataSource,
+  getLatestPublishedMatch,
+  getMatchById,
+  getMatchBySlug,
+  getPlatformStats,
+  recordMatchVisit
+} from '../../utils/matchStore'
+import { assertRateLimit } from '../../utils/rateLimit'
 import type { VisitStatsApiResponse } from '~/types/megafoto'
 
+const visitBodySchema = z
+  .object({
+    matchId: z.string().uuid().optional(),
+    slug: z.string().trim().max(80).optional()
+  })
+  .optional()
+
+const VISIT_DEDUP_SECONDS = 60 * 30 // 30 minutos por jogo por visitante
+
 export default defineEventHandler(async (event): Promise<VisitStatsApiResponse> => {
-  const runtimeConfig = useRuntimeConfig(event)
-  const db = getDb(runtimeConfig.databaseUrl)
+  assertRateLimit(event, { bucket: 'visit', limit: 60, windowMs: 60_000 })
 
-  if (db) {
-    try {
-      const [upsertedRows, totalTagRows] = await Promise.all([
-        db
-          .insert(siteStats)
-          .values({ key: 'global', visitors: 1 })
-          .onConflictDoUpdate({
-            target: siteStats.key,
-            set: {
-              visitors: sql`${siteStats.visitors} + 1`,
-              updated_at: new Date()
-            }
-          })
-          .returning(),
-        db.select({ value: count() }).from(tags)
-      ])
+  const rawBody = await readBody(event).catch(() => ({}))
+  const parsed = visitBodySchema.safeParse(rawBody)
+  const payload = parsed.success ? parsed.data : undefined
 
-      return {
-        visitors: Number(upsertedRows[0]?.visitors ?? 1),
-        totalTags: Number(totalTagRows[0]?.value ?? 0),
-        source: 'database'
-      }
-    } catch {
-      // Fall back to persistent local JSON stats store when Postgres is unreachable
-    }
+  let match = payload?.matchId ? await getMatchById(payload.matchId) : null
+  if (!match && payload?.slug) {
+    match = await getMatchBySlug(payload.slug)
+  }
+  if (!match) {
+    match = await getLatestPublishedMatch()
   }
 
-  const visitors = incrementLocalVisitors()
-  const totalTags = getLocalFanTagCount()
-
-  return {
-    visitors,
-    totalTags,
-    source: 'local'
+  if (!match) {
+    throw createError({ statusCode: 404, statusMessage: 'Jogo não encontrado.' })
   }
+
+  const dedupCookieName = `mf_v_${match.id.slice(0, 8)}`
+  const alreadyVisited = Boolean(getCookie(event, dedupCookieName))
+
+  if (alreadyVisited) {
+    const stats = await getPlatformStats(match.id)
+    return { stats, counted: false, source: getDataSource() }
+  }
+
+  const stats = await recordMatchVisit(match.id)
+  setCookie(event, dedupCookieName, '1', {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: VISIT_DEDUP_SECONDS,
+    secure: process.env.NODE_ENV === 'production' && getRequestProtocol(event) === 'https'
+  })
+
+  return { stats, counted: true, source: getDataSource() }
 })

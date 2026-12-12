@@ -1,5 +1,125 @@
+export interface MatchSector {
+  id: string
+  label: string
+  shortLabel: string
+  x: number
+  y: number
+  zoom: number
+}
+
+export interface SponsorSlot {
+  text: string
+  image: string
+  link: string
+}
+
+export interface PublicLogoItem {
+  label: string
+  url: string
+}
+
+export interface PlatformDictionary {
+  siteTitle: string
+  siteDescription: string
+  splashTitle: string
+  headerBrand: string
+  sponsor1: SponsorSlot
+  sponsor2: SponsorSlot
+  headerRightSub: string
+  posterBrand: string
+  adminBrand: string
+  liveBadge: string
+  matchVisitorsLabel: string
+  globalVisitorsLabel: string
+  matchTagsLabel: string
+  globalTagsLabel: string
+  cameraZoomLabel: string
+  cameraCoordLabel: string
+  newTagEyebrow: string
+  newTagTitle: string
+  newTagSubmit: string
+  shareButtonLabel: string
+  ownerBadgeLabel: string
+  onePinNotice: string
+  posterZoomLabel: string
+  posterDownloadLabel: string
+  matchesArchiveLabel: string
+}
+
+export interface MatchConfig {
+  id: string
+  slug: string
+  title: string
+  matchDate: string | null
+  isPublished: boolean
+  isFeatured: boolean
+  tilesBaseUrl: string
+  previewImageUrl: string | null
+  imageWidth: number
+  imageHeight: number
+  tileSize: number
+  wrapHorizontal: boolean
+  homeTeam: string
+  homeScore: string
+  awayTeam: string
+  awayScore: string
+  matchMinute: string
+  venue: string
+  competition: string
+  splashTitle: string | null
+  headerRightTitle: string | null
+  headerRightSub: string | null
+  posterVenue: string | null
+  seoTitle: string | null
+  seoDescription: string | null
+  sectors: MatchSector[]
+  textOverrides: Partial<PlatformDictionary>
+  visitors: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MatchSummary {
+  id: string
+  slug: string
+  title: string
+  homeTeam: string
+  homeScore: string
+  awayTeam: string
+  awayScore: string
+  matchMinute: string
+  venue: string
+  matchDate: string | null
+  isPublished: boolean
+  isFeatured: boolean
+  matchVisitors: number
+  matchTags: number
+}
+
+export interface ResolvedMatchTexts extends PlatformDictionary {
+  headerRightTitle: string
+  homeTeam: string
+  homeScore: string
+  awayTeam: string
+  awayScore: string
+  matchMinute: string
+  venue: string
+  competition: string
+  posterVenue: string
+  seoTitle: string
+  seoDescription: string
+}
+
+export interface PlatformStats {
+  matchVisitors: number
+  globalVisitors: number
+  matchTags: number
+  globalTags: number
+}
+
 export interface FanTag {
   id: string
+  match_id: string
   x: number
   y: number
   name: string
@@ -7,9 +127,12 @@ export interface FanTag {
   comment: string
   created_at: string
   is_owner?: boolean
+  match_title?: string
+  match_slug?: string
 }
 
 export interface CreateFanTagRequest {
+  matchId: string
   x: number
   y: number
   name: string
@@ -23,16 +146,54 @@ export interface UpdateFanTagRequest {
   comment: string
 }
 
+export interface UpsertMatchRequest {
+  slug: string
+  title: string
+  matchDate?: string | null
+  isPublished: boolean
+  isFeatured: boolean
+  tilesBaseUrl: string
+  previewImageUrl?: string | null
+  imageWidth: number
+  imageHeight: number
+  tileSize: number
+  wrapHorizontal: boolean
+  homeTeam: string
+  homeScore: string
+  awayTeam: string
+  awayScore: string
+  matchMinute: string
+  venue: string
+  competition?: string
+  splashTitle?: string | null
+  headerRightTitle?: string | null
+  headerRightSub?: string | null
+  posterVenue?: string | null
+  seoTitle?: string | null
+  seoDescription?: string | null
+  sectors: MatchSector[]
+  textOverrides?: Partial<PlatformDictionary>
+}
+
+export interface MatchPayloadResponse {
+  match: MatchConfig
+  dictionary: PlatformDictionary
+  resolved: ResolvedMatchTexts
+  stats: PlatformStats
+  matches: MatchSummary[]
+  source: 'database' | 'local'
+}
+
 export interface TagsApiResponse {
   tags: FanTag[]
   total: number
-  visitors: number
+  stats: PlatformStats
   source: 'database' | 'local'
 }
 
 export interface VisitStatsApiResponse {
-  visitors: number
-  totalTags: number
+  stats: PlatformStats
+  counted: boolean
   source: 'database' | 'local'
 }
 
@@ -52,6 +213,19 @@ export interface DeleteTagApiResponse {
   source: 'database' | 'local'
 }
 
+export interface AdminOverviewResponse {
+  dictionary: PlatformDictionary
+  blockedWords: string[]
+  matches: MatchConfig[]
+  matchSummaries: MatchSummary[]
+  tags: FanTag[]
+  stats: {
+    globalVisitors: number
+    globalTags: number
+    totalMatches: number
+  }
+}
+
 export interface ProjectedMarker {
   key: string
   tag: FanTag
@@ -64,35 +238,4 @@ export interface PendingTagPoint {
   y: number
   xPx: number
   yPx: number
-}
-
-export interface SiteTextsConfig {
-  splashTitle: string
-  headerBrand: string
-  headerSub: string
-  headerRightTitle: string
-  headerRightSub: string
-  homeTeam: string
-  homeScore: string
-  awayTeam: string
-  awayScore: string
-  matchMinute: string
-  posterBrand: string
-  posterVenue: string
-}
-
-export interface AdminOverviewResponse {
-  texts: SiteTextsConfig
-  blockedWords: string[]
-  tags: FanTag[]
-  totalTags: number
-  visitors: number
-}
-
-export interface GigapixelConfig {
-  imageWidth: number
-  imageHeight: number
-  tileSize: number
-  tilesBaseUrl: string
-  panoramaPreviewUrl: string
 }

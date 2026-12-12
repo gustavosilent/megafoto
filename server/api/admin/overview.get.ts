@@ -1,55 +1,121 @@
-import { count, desc, eq } from 'drizzle-orm'
-import { siteStats, tags } from '../../database/schema'
+import { and, count, desc, eq, ilike, or, sql, type SQL } from 'drizzle-orm'
+import { matches, siteStats, tags } from '../../database/schema'
 import { requireAdmin } from '../../utils/adminAuth'
-import { getDb } from '../../utils/db'
-import { getLocalFanTagCount, getLocalFanTags } from '../../utils/demoStore'
+import { getDb, isDatabaseConfigured } from '../../utils/db'
+import { queryLocalTags } from '../../utils/localStore'
+import { listAllMatchConfigs, listMatchSummaries } from '../../utils/matchStore'
+import { isValidUuid } from '../../utils/moderation'
 import { getSiteConfig } from '../../utils/siteConfigStore'
-import { getLocalVisitors } from '../../utils/statsStore'
 import type { AdminOverviewResponse, FanTag } from '~/types/megafoto'
 
 export default defineEventHandler(async (event): Promise<AdminOverviewResponse> => {
   requireAdmin(event)
 
-  const { texts, blockedWords } = getSiteConfig()
-  const runtimeConfig = useRuntimeConfig(event)
-  const db = getDb(runtimeConfig.databaseUrl)
+  const query = getQuery(event)
+  const q = typeof query.q === 'string' ? query.q.trim() : ''
+  const matchId = typeof query.matchId === 'string' ? query.matchId.trim() : ''
 
+  if (matchId && !isValidUuid(matchId)) {
+    throw createError({ statusCode: 400, statusMessage: 'matchId inválido.' })
+  }
+
+  const [{ dictionary, blockedWords }, allMatches, matchSummaries] = await Promise.all([
+    getSiteConfig(),
+    listAllMatchConfigs({ publishedOnly: false }),
+    listMatchSummaries({ publishedOnly: false })
+  ])
+
+  const db = getDb()
   if (db) {
-    try {
-      const [rows, totalRows, statsRows] = await Promise.all([
-        db.select().from(tags).orderBy(desc(tags.created_at)).limit(1000),
-        db.select({ value: count() }).from(tags),
-        db.select().from(siteStats).where(eq(siteStats.key, 'global')).limit(1)
-      ])
+    const conditions: SQL[] = []
+    if (matchId) conditions.push(eq(tags.match_id, matchId))
+    if (q) {
+      const pattern = `%${q}%`
+      const searchCond = or(
+        ilike(tags.name, pattern),
+        ilike(tags.sector, pattern),
+        ilike(tags.comment, pattern),
+        ilike(matches.title, pattern),
+        ilike(matches.slug, pattern),
+        sql`${tags.id}::text ILIKE ${pattern}`
+      )
+      if (searchCond) conditions.push(searchCond)
+    }
 
-      const mapped: FanTag[] = rows.map((row) => ({
-        id: row.id,
-        x: row.x,
-        y: row.y,
-        name: row.name,
-        sector: row.sector,
-        comment: row.comment,
-        created_at:
-          row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at)
-      }))
+    const baseSelect = db
+      .select({
+        id: tags.id,
+        match_id: tags.match_id,
+        x: tags.x,
+        y: tags.y,
+        name: tags.name,
+        sector: tags.sector,
+        comment: tags.comment,
+        created_at: tags.created_at,
+        match_title: matches.title,
+        match_slug: matches.slug
+      })
+      .from(tags)
+      .innerJoin(matches, eq(tags.match_id, matches.id))
 
-      return {
-        texts,
-        blockedWords,
-        tags: mapped,
-        totalTags: Number(totalRows[0]?.value ?? mapped.length),
-        visitors: Number(statsRows[0]?.visitors ?? 0)
+    const filteredSelect = conditions.length > 0 ? baseSelect.where(and(...conditions)) : baseSelect
+
+    const [rows, totalTagRows, globalStatsRows] = await Promise.all([
+      filteredSelect.orderBy(desc(tags.created_at)).limit(1000),
+      db.select({ value: count() }).from(tags),
+      db.select({ visitors: siteStats.visitors }).from(siteStats).where(eq(siteStats.key, 'global')).limit(1)
+    ])
+
+    const mappedTags: FanTag[] = rows.map((row) => ({
+      id: row.id,
+      match_id: row.match_id,
+      x: row.x,
+      y: row.y,
+      name: row.name,
+      sector: row.sector,
+      comment: row.comment,
+      created_at:
+        row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+      match_title: row.match_title,
+      match_slug: row.match_slug
+    }))
+
+    return {
+      dictionary,
+      blockedWords,
+      matches: allMatches,
+      matchSummaries,
+      tags: mappedTags,
+      stats: {
+        globalVisitors: Number(globalStatsRows[0]?.visitors ?? 0),
+        globalTags: Number(totalTagRows[0]?.value ?? mappedTags.length),
+        totalMatches: allMatches.length
       }
-    } catch {
-      // Fall back to local store
     }
   }
 
+  if (isDatabaseConfigured()) {
+    throw createError({ statusCode: 503, statusMessage: 'Banco de dados indisponível.' })
+  }
+
+  const allLocalTags = queryLocalTags({ limit: 5000 })
+  const filteredLocalTags = queryLocalTags({
+    matchId: matchId || undefined,
+    q: q || undefined,
+    limit: 1000
+  })
+  const globalVisitors = matchSummaries.reduce((acc, m) => acc + m.matchVisitors, 0)
+
   return {
-    texts,
+    dictionary,
     blockedWords,
-    tags: getLocalFanTags({ limit: 1000 }),
-    totalTags: getLocalFanTagCount(),
-    visitors: getLocalVisitors()
+    matches: allMatches,
+    matchSummaries,
+    tags: filteredLocalTags,
+    stats: {
+      globalVisitors,
+      globalTags: allLocalTags.length,
+      totalMatches: allMatches.length
+    }
   }
 })

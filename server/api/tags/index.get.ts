@@ -1,9 +1,15 @@
-import { and, count, desc, eq, gte, lte, type SQL } from 'drizzle-orm'
-import { siteStats, tags } from '../../database/schema'
-import { getDb } from '../../utils/db'
-import { getLocalFanTagCount, getLocalFanTags } from '../../utils/demoStore'
+import { and, desc, eq, gte, lte, type SQL } from 'drizzle-orm'
+import { tags } from '../../database/schema'
+import { getDb, isDatabaseConfigured } from '../../utils/db'
+import { queryLocalTags } from '../../utils/localStore'
+import {
+  getLatestPublishedMatch,
+  getMatchById,
+  getMatchBySlug,
+  getPlatformStats
+} from '../../utils/matchStore'
+import { isValidUuid } from '../../utils/moderation'
 import { getOwnerToken } from '../../utils/ownerAuth'
-import { getLocalVisitors } from '../../utils/statsStore'
 import type { FanTag, TagsApiResponse } from '~/types/megafoto'
 
 function parseOptionalNumber(raw: unknown): number | undefined {
@@ -14,8 +20,26 @@ function parseOptionalNumber(raw: unknown): number | undefined {
 
 export default defineEventHandler(async (event): Promise<TagsApiResponse> => {
   const query = getQuery(event)
-  const runtimeConfig = useRuntimeConfig(event)
   const callerToken = getOwnerToken(event)
+
+  const matchIdParam = typeof query.matchId === 'string' ? query.matchId.trim() : ''
+  const slugParam = typeof query.slug === 'string' ? query.slug.trim() : ''
+
+  let match = null
+  if (matchIdParam) {
+    if (!isValidUuid(matchIdParam)) {
+      throw createError({ statusCode: 400, statusMessage: 'matchId inválido.' })
+    }
+    match = await getMatchById(matchIdParam)
+  } else if (slugParam) {
+    match = await getMatchBySlug(slugParam)
+  } else {
+    match = await getLatestPublishedMatch()
+  }
+
+  if (!match || !match.isPublished) {
+    throw createError({ statusCode: 404, statusMessage: 'Jogo não encontrado.' })
+  }
 
   const minX = parseOptionalNumber(query.minX)
   const maxX = parseOptionalNumber(query.maxX)
@@ -25,54 +49,58 @@ export default defineEventHandler(async (event): Promise<TagsApiResponse> => {
   const rawLimit = parseOptionalNumber(query.limit) ?? 500
   const limit = Math.min(Math.max(Math.trunc(rawLimit), 1), 2000)
 
-  const db = getDb(runtimeConfig.databaseUrl)
+  const db = getDb()
   if (db) {
-    try {
-      const conditions: SQL[] = []
-      if (minX !== undefined) conditions.push(gte(tags.x, minX))
-      if (maxX !== undefined) conditions.push(lte(tags.x, maxX))
-      if (minY !== undefined) conditions.push(gte(tags.y, minY))
-      if (maxY !== undefined) conditions.push(lte(tags.y, maxY))
+    const conditions: SQL[] = [eq(tags.match_id, match.id)]
+    if (minX !== undefined) conditions.push(gte(tags.x, minX))
+    if (maxX !== undefined) conditions.push(lte(tags.x, maxX))
+    if (minY !== undefined) conditions.push(gte(tags.y, minY))
+    if (maxY !== undefined) conditions.push(lte(tags.y, maxY))
 
-      const baseQuery = db.select().from(tags)
-      const filteredQuery = conditions.length > 0 ? baseQuery.where(and(...conditions)) : baseQuery
-      const [rows, totalRows, statsRows] = await Promise.all([
-        filteredQuery.orderBy(desc(tags.created_at)).limit(limit),
-        db.select({ value: count() }).from(tags),
-        db.select().from(siteStats).where(eq(siteStats.key, 'global')).limit(1)
-      ])
+    const [rows, stats] = await Promise.all([
+      db
+        .select()
+        .from(tags)
+        .where(and(...conditions))
+        .orderBy(desc(tags.created_at))
+        .limit(limit),
+      getPlatformStats(match.id)
+    ])
 
-      const mapped: FanTag[] = rows.map((row) => ({
-        id: row.id,
-        x: row.x,
-        y: row.y,
-        name: row.name,
-        sector: row.sector,
-        comment: row.comment,
-        created_at:
-          row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
-        is_owner: Boolean(callerToken && row.owner_token && row.owner_token === callerToken)
-      }))
+    const mapped: FanTag[] = rows.map((row) => ({
+      id: row.id,
+      match_id: row.match_id,
+      x: row.x,
+      y: row.y,
+      name: row.name,
+      sector: row.sector,
+      comment: row.comment,
+      created_at:
+        row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+      is_owner: Boolean(callerToken && row.owner_token && row.owner_token === callerToken)
+    }))
 
-      const totalCount = Number(totalRows[0]?.value ?? mapped.length)
-      const visitors = Number(statsRows[0]?.visitors ?? 0)
-
-      return {
-        tags: mapped,
-        total: totalCount,
-        visitors,
-        source: 'database'
-      }
-    } catch {
-      // Fall back to persistent local JSON store when Postgres is unreachable
+    return {
+      tags: mapped,
+      total: stats.matchTags,
+      stats,
+      source: 'database'
     }
   }
 
-  const localTags = getLocalFanTags({ minX, maxX, minY, maxY, limit }, callerToken)
+  if (isDatabaseConfigured()) {
+    throw createError({ statusCode: 503, statusMessage: 'Banco de dados indisponível.' })
+  }
+
+  const [localTags, stats] = await Promise.all([
+    Promise.resolve(queryLocalTags({ matchId: match.id, minX, maxX, minY, maxY, limit }, callerToken)),
+    getPlatformStats(match.id)
+  ])
+
   return {
     tags: localTags,
-    total: getLocalFanTagCount(),
-    visitors: getLocalVisitors(),
+    total: stats.matchTags,
+    stats,
     source: 'local'
   }
 })

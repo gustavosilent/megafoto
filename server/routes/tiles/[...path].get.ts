@@ -1,8 +1,7 @@
 import { createReadStream, existsSync, statSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 
-// Serve photos/tiles/** em /tiles/** (uso local). Em produção, aponte
-// NUXT_PUBLIC_MEGAFOTO_TILES_BASE_URL para um CDN/storage.
+// Serve photos/tiles/** em /tiles/** (uso local). Em produção, configure a URL do Cloudflare R2 por jogo no painel Admin.
 const TILES_ROOT = resolve(process.cwd(), 'photos', 'tiles')
 
 export default defineEventHandler((event) => {
