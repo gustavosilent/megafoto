@@ -1,5 +1,6 @@
 import type OpenSeadragon from 'openseadragon'
 import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { useAnalytics } from './useAnalytics'
 import { registerGigapixelBridge, useMegafotoState } from './useMegafotoState'
 import type { FanTag, MatchConfig, ProjectedMarker } from '~/types/megafoto'
 
@@ -25,13 +26,44 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
     setViewCenter,
     showNotice
   } = useMegafotoState()
+  const { trackEvent } = useAnalytics()
 
   let osdViewer: OpenSeadragon.Viewer | null = null
   let osdNs: typeof OpenSeadragon | null = null
   let activeImageAspect = 0.5
   let isMounted = false
+  let hasUserInteracted = false
+  let lastInteractionType: 'drag' | 'scroll_zoom' | 'pinch_zoom' | 'double_click_zoom' | 'pan' = 'pan'
+  let exploreDebounceTimer: ReturnType<typeof setTimeout> | null = null
+  let exploreMoveCount = 0
+
+  function scheduleExploreTelemetry(): void {
+    if (!hasUserInteracted || !osdViewer || !osdViewer.world.getItemCount()) return
+    if (exploreDebounceTimer) clearTimeout(exploreDebounceTimer)
+    exploreDebounceTimer = setTimeout(() => {
+      if (!osdViewer || !osdViewer.world.getItemCount()) return
+      const wrapHorizontal = activeMatch.value?.wrapHorizontal ?? true
+      const center = osdViewer.viewport.getCenter(true)
+      const cx = wrapHorizontal ? wrapUnitX(center.x) : Math.min(1, Math.max(0, center.x))
+      const cy = Math.min(activeImageAspect, Math.max(0, center.y))
+      exploreMoveCount += 1
+      trackEvent('viewer_explore', {
+        interaction_type: lastInteractionType,
+        zoom_level: Number(osdViewer.viewport.getZoom(true).toFixed(2)),
+        center_x: Number(cx.toFixed(3)),
+        center_y: Number(cy.toFixed(3)),
+        move_number: exploreMoveCount
+      })
+    }, 900)
+  }
 
   function destroyOsd(): void {
+    if (exploreDebounceTimer) {
+      clearTimeout(exploreDebounceTimer)
+      exploreDebounceTimer = null
+    }
+    hasUserInteracted = false
+    exploreMoveCount = 0
     registerGigapixelBridge(null)
     if (osdViewer) {
       osdViewer.destroy()
@@ -134,8 +166,14 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
     }
   }
 
-  function focusTag(tag: FanTag): void {
+  function focusTag(tag: FanTag, source: 'user_click' | 'auto_featured' = 'user_click'): void {
     setActiveTag(tag)
+    if (source === 'user_click') {
+      trackEvent('tag_pin_select', {
+        tag_sector: tag.sector,
+        is_owner: Boolean(tag.is_owner)
+      })
+    }
     if (!osdViewer || !osdNs) return
     const wrapHorizontal = activeMatch.value?.wrapHorizontal ?? true
     let bestX = tag.x
@@ -275,7 +313,7 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
         viewer.viewport.goHome(false)
       },
       pointToPixel: (x: number, y: number) => resolveClosestWrappedPoint(x, y),
-      focusTag: (tag: FanTag) => focusTag(tag)
+      focusTag: (tag: FanTag, source?: 'user_click' | 'auto_featured') => focusTag(tag, source)
     })
 
     viewer.addHandler('open', () => {
@@ -289,8 +327,31 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
       updateProjections()
     })
 
-    viewer.addHandler('pan', updateProjections)
-    viewer.addHandler('zoom', updateProjections)
+    viewer.addHandler('canvas-drag', () => {
+      hasUserInteracted = true
+      lastInteractionType = 'drag'
+    })
+    viewer.addHandler('canvas-scroll', () => {
+      hasUserInteracted = true
+      lastInteractionType = 'scroll_zoom'
+    })
+    viewer.addHandler('canvas-pinch', () => {
+      hasUserInteracted = true
+      lastInteractionType = 'pinch_zoom'
+    })
+    viewer.addHandler('canvas-double-click', () => {
+      hasUserInteracted = true
+      lastInteractionType = 'double_click_zoom'
+    })
+
+    viewer.addHandler('pan', () => {
+      updateProjections()
+      scheduleExploreTelemetry()
+    })
+    viewer.addHandler('zoom', () => {
+      updateProjections()
+      scheduleExploreTelemetry()
+    })
     viewer.addHandler('animation', updateProjections)
     viewer.addHandler('update-viewport', updateProjections)
 
@@ -309,7 +370,8 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
 
       const existingOwn = tags.value.find((t) => t.is_owner)
       if (existingOwn) {
-        focusTag(existingOwn)
+        trackEvent('tag_one_pin_limit_hit')
+        focusTag(existingOwn, 'user_click')
         showNotice(resolvedTexts.value.onePinNotice)
         return
       }
@@ -317,6 +379,12 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
       const vpPoint = viewer.viewport.pointFromPixel(event.position, true)
       const resolvedX = wrapHorizontal ? wrapUnitX(vpPoint.x) : Math.min(1, Math.max(0, vpPoint.x))
       const clampedY = Math.min(activeImageAspect, Math.max(0, vpPoint.y))
+
+      trackEvent('tag_form_open', {
+        coord_x: Number(resolvedX.toFixed(3)),
+        coord_y: Number(clampedY.toFixed(3)),
+        zoom_level: Number(viewer.viewport.getZoom(true).toFixed(2))
+      })
 
       setPendingPoint({
         x: resolvedX,

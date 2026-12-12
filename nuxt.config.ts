@@ -29,7 +29,8 @@ export default defineNuxtConfig({
     adminPassword: process.env.ADMIN_PASSWORD || process.env.NUXT_ADMIN_PASSWORD || '',
     publicLogos: buildTimePublicLogos,
     public: {
-      siteUrl: process.env.NUXT_PUBLIC_SITE_URL || ''
+      siteUrl: process.env.NUXT_PUBLIC_SITE_URL || '',
+      gaMeasurementId: process.env.NUXT_PUBLIC_GA_MEASUREMENT_ID || ''
     }
   },
 

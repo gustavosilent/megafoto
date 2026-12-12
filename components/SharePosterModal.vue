@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
+import { useAnalytics } from '~/composables/useAnalytics'
 import { getGigapixelBridge, useMegafotoState } from '~/composables/useMegafotoState'
 import type { FanTag, MatchConfig } from '~/types/megafoto'
 
 const { activeMatch, posterTag, resolvedTexts, setPosterTag } = useMegafotoState()
 const { $gsap } = useNuxtApp()
+const { trackEvent } = useAnalytics()
 
 const modalEl = ref<HTMLElement | null>(null)
 const posterDataUrl = ref<string | null>(null)
 const isGenerating = ref(false)
+const downloadedThisOpen = ref(false)
 
 function drawRoundedRectPath(
   ctx: CanvasRenderingContext2D,
@@ -333,6 +336,7 @@ function drawBroadcastScoreboard(ctx: CanvasRenderingContext2D, canvasWidth: num
 
 async function buildPoster(tag: FanTag): Promise<void> {
   if (!import.meta.client) return
+  const startedAt = performance.now()
   isGenerating.value = true
   posterDataUrl.value = null
 
@@ -686,6 +690,11 @@ async function buildPoster(tag: FanTag): Promise<void> {
     }
 
     posterDataUrl.value = canvas.toDataURL('image/png')
+    trackEvent('poster_ready', {
+      generation_ms: Math.round(performance.now() - startedAt),
+      has_sponsors: hasSponsors,
+      sponsor_count: renderedSponsors.length
+    })
   } finally {
     isGenerating.value = false
   }
@@ -696,8 +705,10 @@ watch(
   async (tag) => {
     if (!tag) {
       posterDataUrl.value = null
+      downloadedThisOpen.value = false
       return
     }
+    downloadedThisOpen.value = false
     await nextTick()
     if (modalEl.value && $gsap) {
       $gsap.fromTo(
@@ -712,6 +723,11 @@ watch(
 
 function downloadPoster(): void {
   if (!posterDataUrl.value || !posterTag.value || !import.meta.client) return
+  downloadedThisOpen.value = true
+  trackEvent('poster_download', {
+    tag_sector: posterTag.value.sector,
+    is_owner: Boolean(posterTag.value.is_owner)
+  })
   const matchSlug = activeMatch.value?.slug || 'megafoto'
   const userSlug = posterTag.value.name
     .toLowerCase()
@@ -724,6 +740,11 @@ function downloadPoster(): void {
 }
 
 function closePoster(): void {
+  if (posterTag.value) {
+    trackEvent('poster_close', {
+      downloaded: downloadedThisOpen.value
+    })
+  }
   setPosterTag(null)
 }
 </script>

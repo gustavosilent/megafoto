@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useAnalytics } from '~/composables/useAnalytics'
 import { getGigapixelBridge, useMegafotoState } from '~/composables/useMegafotoState'
 import type { MatchPayloadResponse, TagsApiResponse, VisitStatsApiResponse } from '~/types/megafoto'
 
@@ -38,6 +39,7 @@ const {
 } = useMegafotoState()
 
 const { $gsap } = useNuxtApp()
+const { trackEvent } = useAnalytics()
 
 const endpoint = computed(() =>
   props.matchSlug ? `/api/matches/${encodeURIComponent(props.matchSlug)}` : '/api/matches/latest'
@@ -137,17 +139,55 @@ const activeSponsors = computed(() =>
   )
 )
 
-function goToSector(step: number): void {
+function goToSector(step: number, inputMethod: 'click' | 'keyboard' = 'click'): void {
   if (!sectorCount.value) return
   sectorIndex.value = (sectorIndex.value + step + sectorCount.value) % sectorCount.value
   const wp = currentSector.value
   setActiveTag(null)
   setPendingPoint(null)
+  trackEvent('sector_navigate', {
+    sector_id: wp.id,
+    sector_label: wp.label,
+    direction: step > 0 ? 'next' : 'prev',
+    input_method: inputMethod
+  })
   getGigapixelBridge()?.flyTo(wp.x, wp.y, wp.zoom)
 }
 
 function zoomStep(factor: number): void {
+  trackEvent('zoom_button_click', {
+    direction: factor > 1 ? 'in' : 'out'
+  })
   getGigapixelBridge()?.zoomBy(factor)
+}
+
+function handleToggleVignette(): void {
+  toggleVignette()
+  trackEvent('vignette_toggle', {
+    enabled: isVignetteEnabled.value
+  })
+}
+
+function handleSponsorClick(slotIdx: number, link: string, label: string): void {
+  trackEvent('sponsor_click', {
+    sponsor_slot: slotIdx === 0 ? 'sponsor1' : 'sponsor2',
+    sponsor_url: link,
+    sponsor_label: label
+  })
+}
+
+function handleArchiveToggle(): void {
+  archiveMenuOpen.value = !archiveMenuOpen.value
+  trackEvent('archive_menu_toggle', {
+    open: archiveMenuOpen.value
+  })
+}
+
+function handleMatchSwitch(targetSlug: string): void {
+  archiveMenuOpen.value = false
+  trackEvent('match_switch', {
+    target_slug: targetSlug
+  })
 }
 
 // ---- Coreografia GSAP ----
@@ -175,7 +215,7 @@ function openFeaturedTag(): void {
   const featured = tags.value[0]
   if (!featured || activeTag.value || pendingPoint.value) return
   featuredTimer = setTimeout(() => {
-    getGigapixelBridge()?.focusTag(featured)
+    getGigapixelBridge()?.focusTag(featured, 'auto_featured')
   }, 350)
 }
 
@@ -217,6 +257,7 @@ function finalizeDockedState(): void {
 
 function skipIntro(): void {
   if (isSplashDone.value) return
+  trackEvent('splash_skip')
   introTimeline?.kill()
   introTimeline = null
   finalizeDockedState()
@@ -232,8 +273,8 @@ function handleKeydown(event: KeyboardEvent): void {
   }
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
-  if (event.key === 'ArrowLeft') goToSector(-1)
-  if (event.key === 'ArrowRight') goToSector(1)
+  if (event.key === 'ArrowLeft') goToSector(-1, 'keyboard')
+  if (event.key === 'ArrowRight') goToSector(1, 'keyboard')
 }
 
 onMounted(async () => {
@@ -241,6 +282,9 @@ onMounted(async () => {
   window.addEventListener('keydown', handleKeydown)
 
   if (activeMatch.value) {
+    trackEvent('match_view', {
+      tags_count: tags.value.length
+    })
     $fetch<VisitStatsApiResponse>('/api/stats/visit', {
       method: 'POST',
       body: { matchId: activeMatch.value.id }
@@ -375,6 +419,7 @@ onBeforeUnmount(() => {
               target="_blank"
               rel="noopener noreferrer"
               class="inline-flex min-w-0 items-center gap-1.5 text-white/75 transition-colors hover:text-[#009FE3]"
+              @click="handleSponsorClick(sIdx, sponsor.link, sponsor.text || sponsor.image)"
             >
               <img
                 v-if="sponsor.image"
@@ -401,7 +446,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="rounded border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] text-[#009FE3] transition-colors hover:border-[#009FE3] hover:text-white"
-            @click="archiveMenuOpen = !archiveMenuOpen"
+            @click="handleArchiveToggle"
           >
             {{ resolvedTexts.matchesArchiveLabel }} ({{ matchesList.length }}) ▾
           </button>
@@ -419,7 +464,7 @@ onBeforeUnmount(() => {
                   ? 'bg-[#009FE3] font-bold text-black'
                   : 'text-white/80 hover:bg-white/10 hover:text-white'
               "
-              @click="archiveMenuOpen = false"
+              @click="handleMatchSwitch(item.slug)"
             >
               <span class="truncate">{{ item.title }}</span>
               <span class="shrink-0 opacity-75">{{ item.matchTags }} TAGS</span>
@@ -447,7 +492,7 @@ onBeforeUnmount(() => {
               ? 'border-[#009FE3]/60 bg-[#009FE3]/15 text-[#009FE3] hover:bg-[#009FE3]/25'
               : 'border-white/15 bg-white/5 text-white/45 hover:border-white/30 hover:text-white/80'
           "
-          @click="toggleVignette"
+          @click="handleToggleVignette"
         >
           <svg
             viewBox="0 0 16 16"

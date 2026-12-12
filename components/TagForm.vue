@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { useAnalytics } from '~/composables/useAnalytics'
 import { useMegafotoState } from '~/composables/useMegafotoState'
 import type { CreateTagApiResponse } from '~/types/megafoto'
 
@@ -20,6 +21,7 @@ const {
   setPendingPoint
 } = useMegafotoState()
 const { $gsap } = useNuxtApp()
+const { trackEvent } = useAnalytics()
 
 const cardEl = ref<HTMLElement | null>(null)
 const isSubmitting = ref(false)
@@ -105,6 +107,11 @@ async function handleSubmit(): Promise<void> {
       }
     })
     prependTag(res.tag)
+    trackEvent('tag_create_success', {
+      tag_sector: cleanSector,
+      coord_x: Number(pendingPoint.value.x.toFixed(3)),
+      coord_y: Number(pendingPoint.value.y.toFixed(3))
+    })
     form.name = ''
     form.comment = ''
     setPendingPoint(null)
@@ -120,9 +127,16 @@ async function handleSubmit(): Promise<void> {
       apiErr?.data?.statusMessage ||
       apiErr?.message ||
       'Não foi possível salvar a marcação.'
+    trackEvent('tag_create_error', {
+      error_reason: errorMsg.value
+    })
   } finally {
     isSubmitting.value = false
   }
+}
+function cancelForm(): void {
+  trackEvent('tag_form_cancel')
+  setPendingPoint(null)
 }
 </script>
 
@@ -153,7 +167,7 @@ async function handleSubmit(): Promise<void> {
           type="button"
           aria-label="Cancelar marcação"
           class="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-full text-base text-white/50 transition-colors hover:bg-white/10 hover:text-white"
-          @click="setPendingPoint(null)"
+          @click="cancelForm"
         >
           ×
         </button>

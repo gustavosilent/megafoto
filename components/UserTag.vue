@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { useAnalytics } from '~/composables/useAnalytics'
 import { useMegafotoState } from '~/composables/useMegafotoState'
 import type { DeleteTagApiResponse, FanTag, UpdateTagApiResponse } from '~/types/megafoto'
 
@@ -26,6 +27,7 @@ const emit = defineEmits<{
 
 const { matchSectorLabels, resolvedTexts, updateTag, removeTag } = useMegafotoState()
 const { $gsap } = useNuxtApp()
+const { trackEvent } = useAnalytics()
 const cardEl = ref<HTMLElement | null>(null)
 
 const isEditing = ref(false)
@@ -113,6 +115,9 @@ function startEditing(): void {
   actionError.value = null
   confirmDelete.value = false
   isEditing.value = true
+  trackEvent('tag_edit_start', {
+    tag_sector: props.tag.sector
+  })
 }
 
 function cancelEditing(): void {
@@ -140,6 +145,9 @@ async function saveEdit(): Promise<void> {
     })
     updateTag(res.tag)
     isEditing.value = false
+    trackEvent('tag_edit_success', {
+      tag_sector: cleanSector
+    })
   } catch (err: unknown) {
     const apiErr = err as {
       data?: { message?: string; statusMessage?: string }
@@ -165,6 +173,9 @@ async function confirmRemove(): Promise<void> {
       method: 'DELETE'
     })
     removeTag(props.tag.id)
+    trackEvent('tag_delete_success', {
+      tag_sector: props.tag.sector
+    })
     emit('close')
   } catch (err: unknown) {
     const apiErr = err as {
@@ -180,6 +191,13 @@ async function confirmRemove(): Promise<void> {
   } finally {
     isDeleting.value = false
   }
+}
+function requestPoster(): void {
+  trackEvent('poster_open', {
+    tag_sector: props.tag.sector,
+    is_owner: isOwner.value
+  })
+  emit('generate-poster', props.tag)
 }
 </script>
 
@@ -349,7 +367,7 @@ async function confirmRemove(): Promise<void> {
           <button
             type="button"
             class="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-[#009FE3] py-2.5 font-condensed text-base font-bold uppercase tracking-wide text-black transition-colors hover:bg-white sm:mt-5 sm:py-3 sm:text-lg"
-            @click.stop="emit('generate-poster', tag)"
+            @click.stop="requestPoster"
           >
             {{ resolvedTexts.shareButtonLabel }}
             <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">

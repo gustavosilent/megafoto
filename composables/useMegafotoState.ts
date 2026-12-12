@@ -21,7 +21,7 @@ export interface GigapixelViewerBridge {
   flyTo: (x: number, y: number, zoom?: number) => void
   resetHome: () => void
   pointToPixel: (x: number, y: number) => { xPx: number; yPx: number } | null
-  focusTag: (tag: FanTag) => void
+  focusTag: (tag: FanTag, source?: 'user_click' | 'auto_featured') => void
 }
 
 let activeBridge: GigapixelViewerBridge | null = null
