@@ -1,27 +1,20 @@
-import { eq } from 'drizzle-orm'
-import { z } from 'zod'
+import { and, eq } from 'drizzle-orm'
 import { tags } from '../../database/schema'
-import { getDb } from '../../utils/db'
-import { addLocalFanTag, findLocalTagByOwner } from '../../utils/demoStore'
+import { getDb, isDatabaseConfigured } from '../../utils/db'
+import { addLocalTag, findLocalTagByMatchAndOwner } from '../../utils/localStore'
+import { getMatchById } from '../../utils/matchStore'
+import { sanitizePlainText } from '../../utils/moderation'
 import { getOrCreateOwnerToken } from '../../utils/ownerAuth'
+import { assertRateLimit } from '../../utils/rateLimit'
 import { findBlockedWord } from '../../utils/siteConfigStore'
+import { createTagBodySchema } from '../../utils/validators'
 import type { CreateTagApiResponse, FanTag } from '~/types/megafoto'
 
-const createFanTagSchema = z.object({
-  x: z.number().min(0).max(1),
-  y: z.number().min(0).max(10),
-  name: z.string().trim().min(1, 'Informe seu nome').max(80),
-  sector: z.string().trim().min(1, 'Informe o setor').max(120),
-  comment: z.string().trim().min(1, 'Escreva um comentário').max(280)
-})
-
-function sanitizeText(input: string): string {
-  return input.replace(/[<>]/g, '').replace(/[\u0000-\u001F\u007F]/g, '').trim()
-}
-
 export default defineEventHandler(async (event): Promise<CreateTagApiResponse> => {
+  assertRateLimit(event, { bucket: 'tag-create', limit: 15, windowMs: 5 * 60_000 })
+
   const rawBody = await readBody(event)
-  const parsed = createFanTagSchema.safeParse(rawBody)
+  const parsed = createTagBodySchema.safeParse(rawBody)
 
   if (!parsed.success) {
     throw createError({
@@ -31,19 +24,20 @@ export default defineEventHandler(async (event): Promise<CreateTagApiResponse> =
     })
   }
 
-  const cleanName = sanitizeText(parsed.data.name)
-  const cleanSector = sanitizeText(parsed.data.sector)
-  const cleanComment = sanitizeText(parsed.data.comment)
-
-  if (!cleanName || !cleanSector || !cleanComment) {
-    throw createError({
-      statusCode: 400,
-      statusMessage: 'Validation Error'
-    })
+  const match = await getMatchById(parsed.data.matchId)
+  if (!match || !match.isPublished) {
+    throw createError({ statusCode: 404, statusMessage: 'Jogo não encontrado ou não publicado.' })
   }
 
-  // Filtro de palavras bloqueadas pelo painel admin
-  const blocked = findBlockedWord(cleanName, cleanComment)
+  const cleanName = sanitizePlainText(parsed.data.name)
+  const cleanSector = sanitizePlainText(parsed.data.sector)
+  const cleanComment = sanitizePlainText(parsed.data.comment)
+
+  if (!cleanName || !cleanSector || !cleanComment) {
+    throw createError({ statusCode: 400, statusMessage: 'Validation Error' })
+  }
+
+  const blocked = await findBlockedWord(cleanName, cleanSector, cleanComment)
   if (blocked) {
     throw createError({
       statusCode: 422,
@@ -53,80 +47,79 @@ export default defineEventHandler(async (event): Promise<CreateTagApiResponse> =
   }
 
   const ownerToken = getOrCreateOwnerToken(event)
-  const runtimeConfig = useRuntimeConfig(event)
-  const db = getDb(runtimeConfig.databaseUrl)
+  const db = getDb()
 
   if (db) {
-    try {
-      const [existingOwn] = await db
-        .select({ id: tags.id })
-        .from(tags)
-        .where(eq(tags.owner_token, ownerToken))
-        .limit(1)
+    const [existingOwn] = await db
+      .select({ id: tags.id })
+      .from(tags)
+      .where(and(eq(tags.match_id, match.id), eq(tags.owner_token, ownerToken)))
+      .limit(1)
 
-      if (existingOwn) {
-        throw createError({
-          statusCode: 409,
-          statusMessage:
-            'Apenas 1 marcação é permitida por sessão. Edite ou exclua seu pin dourado para marcar em outro lugar.',
-          data: { existingTagId: existingOwn.id }
-        })
-      }
-
-      const [inserted] = await db
-        .insert(tags)
-        .values({
-          x: parsed.data.x,
-          y: parsed.data.y,
-          name: cleanName,
-          sector: cleanSector,
-          comment: cleanComment,
-          owner_token: ownerToken
-        })
-        .returning()
-
-      if (!inserted) {
-        throw new Error('Insert returned no row')
-      }
-
-      const mapped: FanTag = {
-        id: inserted.id,
-        x: inserted.x,
-        y: inserted.y,
-        name: inserted.name,
-        sector: inserted.sector,
-        comment: inserted.comment,
-        created_at:
-          inserted.created_at instanceof Date
-            ? inserted.created_at.toISOString()
-            : String(inserted.created_at),
-        is_owner: true
-      }
-
-      setResponseStatus(event, 201)
-      return {
-        tag: mapped,
-        source: 'database'
-      }
-    } catch (err: unknown) {
-      if (err && typeof err === 'object' && 'statusCode' in err) throw err
-      // Fall back to persistent local JSON store if DB is unreachable
+    if (existingOwn) {
+      throw createError({
+        statusCode: 409,
+        statusMessage: 'Conflict',
+        message:
+          'Apenas 1 marcação é permitida por sessão nesta foto. Edite ou exclua seu pin dourado para mudar de lugar.',
+        data: { existingTagId: existingOwn.id }
+      })
     }
+
+    const [inserted] = await db
+      .insert(tags)
+      .values({
+        match_id: match.id,
+        x: parsed.data.x,
+        y: parsed.data.y,
+        name: cleanName,
+        sector: cleanSector,
+        comment: cleanComment,
+        owner_token: ownerToken
+      })
+      .returning()
+
+    if (!inserted) {
+      throw createError({ statusCode: 500, statusMessage: 'Falha ao salvar marcação.' })
+    }
+
+    const mapped: FanTag = {
+      id: inserted.id,
+      match_id: inserted.match_id,
+      x: inserted.x,
+      y: inserted.y,
+      name: inserted.name,
+      sector: inserted.sector,
+      comment: inserted.comment,
+      created_at:
+        inserted.created_at instanceof Date
+          ? inserted.created_at.toISOString()
+          : String(inserted.created_at),
+      is_owner: true
+    }
+
+    setResponseStatus(event, 201)
+    return { tag: mapped, source: 'database' }
   }
 
-  const existingLocal = findLocalTagByOwner(ownerToken)
+  if (isDatabaseConfigured()) {
+    throw createError({ statusCode: 503, statusMessage: 'Banco de dados indisponível.' })
+  }
+
+  const existingLocal = findLocalTagByMatchAndOwner(match.id, ownerToken)
   if (existingLocal) {
     throw createError({
       statusCode: 409,
       statusMessage: 'Conflict',
       message:
-        'Apenas 1 marcação é permitida por sessão. Edite ou exclua seu pin dourado para marcar em outro lugar.',
+        'Apenas 1 marcação é permitida por sessão nesta foto. Edite ou exclua seu pin dourado para mudar de lugar.',
       data: { existingTagId: existingLocal.id }
     })
   }
 
-  const created = addLocalFanTag(
+  const created = addLocalTag(
     {
+      matchId: match.id,
       x: parsed.data.x,
       y: parsed.data.y,
       name: cleanName,
@@ -137,8 +130,5 @@ export default defineEventHandler(async (event): Promise<CreateTagApiResponse> =
   )
 
   setResponseStatus(event, 201)
-  return {
-    tag: created,
-    source: 'local'
-  }
+  return { tag: created, source: 'local' }
 })

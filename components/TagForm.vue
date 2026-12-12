@@ -10,16 +10,15 @@ const props = defineProps<{
   viewportHeight: number
 }>()
 
-const SECTORS = [
-  'SETOR SUL / SUPERIOR',
-  'SETOR SUL / INFERIOR',
-  'SETOR NORTE / GERAL',
-  'SETOR CENTRAL / GOLD',
-  'SETOR LESTE / GRAMADO',
-  'SETOR OESTE / SUPERIOR'
-]
-
-const { pendingPoint, prependTag, setActiveTag, setPendingPoint } = useMegafotoState()
+const {
+  activeMatch,
+  matchSectorLabels,
+  resolvedTexts,
+  pendingPoint,
+  prependTag,
+  setActiveTag,
+  setPendingPoint
+} = useMegafotoState()
 const { $gsap } = useNuxtApp()
 
 const cardEl = ref<HTMLElement | null>(null)
@@ -28,9 +27,19 @@ const errorMsg = ref<string | null>(null)
 
 const form = reactive({
   name: '',
-  sector: SECTORS[0] ?? 'SETOR SUL / SUPERIOR',
+  sector: matchSectorLabels.value[0] ?? 'SETOR CENTRAL',
   comment: ''
 })
+
+watch(
+  matchSectorLabels,
+  (labels) => {
+    if (labels.length && !labels.includes(form.sector)) {
+      form.sector = labels[0]!
+    }
+  },
+  { immediate: true }
+)
 
 const cardStyle = computed(() => {
   const vw = props.viewportWidth || (import.meta.client ? window.innerWidth : 1280)
@@ -71,7 +80,7 @@ watch(
 )
 
 async function handleSubmit(): Promise<void> {
-  if (isSubmitting.value || !pendingPoint.value) return
+  if (isSubmitting.value || !pendingPoint.value || !activeMatch.value) return
   errorMsg.value = null
 
   const cleanName = form.name.trim()
@@ -87,6 +96,7 @@ async function handleSubmit(): Promise<void> {
     const res = await $fetch<CreateTagApiResponse>('/api/tags/create', {
       method: 'POST',
       body: {
+        matchId: activeMatch.value.id,
         x: pendingPoint.value.x,
         y: pendingPoint.value.y,
         name: cleanName,
@@ -148,9 +158,11 @@ async function handleSubmit(): Promise<void> {
           ×
         </button>
 
-        <p class="font-mono text-[10px] uppercase tracking-widest text-white/55">NOVA MARCAÇÃO</p>
+        <p class="font-mono text-[10px] uppercase tracking-widest text-white/55">
+          {{ resolvedTexts.newTagEyebrow }}
+        </p>
         <h3 class="mt-0.5 pr-6 font-condensed text-[28px] font-extrabold uppercase leading-[0.95] tracking-tight text-[#F8F9FA] sm:mt-1 sm:text-[34px]">
-          EU ESTAVA AQUI
+          {{ resolvedTexts.newTagTitle }}
         </h3>
 
         <div class="mt-3 space-y-2.5 sm:mt-4 sm:space-y-3">
@@ -161,7 +173,7 @@ async function handleSubmit(): Promise<void> {
               type="text"
               maxlength="80"
               required
-              placeholder="BRUNO CARVALHO"
+              placeholder="SEU NOME"
               class="w-full rounded-lg border border-white/15 bg-black/45 px-3 py-1.5 font-condensed text-base font-bold uppercase tracking-wide text-white placeholder-white/25 focus:border-[#009FE3] focus:outline-none sm:py-2 sm:text-lg"
             />
           </label>
@@ -172,7 +184,7 @@ async function handleSubmit(): Promise<void> {
               v-model="form.sector"
               class="w-full rounded-lg border border-white/15 bg-[#141518] px-3 py-1.5 font-condensed text-sm font-bold uppercase tracking-wide text-[#009FE3] focus:border-[#009FE3] focus:outline-none sm:py-2 sm:text-base"
             >
-              <option v-for="sec in SECTORS" :key="sec" :value="sec">{{ sec }}</option>
+              <option v-for="sec in matchSectorLabels" :key="sec" :value="sec">{{ sec }}</option>
             </select>
           </label>
 
@@ -183,7 +195,7 @@ async function handleSubmit(): Promise<void> {
               rows="2"
               maxlength="240"
               required
-              placeholder="Que atmosfera sensacional!"
+              placeholder="Deixe seu recado..."
               class="w-full resize-none rounded-lg border border-white/15 bg-black/45 px-3 py-1.5 text-sm italic text-white placeholder-white/25 focus:border-[#009FE3] focus:outline-none sm:py-2 sm:text-base"
             />
           </label>
@@ -196,7 +208,7 @@ async function handleSubmit(): Promise<void> {
           :disabled="isSubmitting"
           class="mt-3.5 flex w-full items-center justify-center gap-2 rounded-lg bg-[#009FE3] py-2.5 font-condensed text-base font-bold uppercase tracking-wide text-black transition-colors hover:bg-white disabled:opacity-50 sm:mt-4 sm:py-3 sm:text-lg"
         >
-          {{ isSubmitting ? 'SALVANDO...' : 'MARCAR PRESENÇA' }}
+          {{ isSubmitting ? 'SALVANDO...' : resolvedTexts.newTagSubmit }}
           <svg v-if="!isSubmitting" class="h-4 w-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M4 12L12 4M12 4H5.5M12 4V10.5" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
           </svg>

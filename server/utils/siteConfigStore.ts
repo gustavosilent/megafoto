@@ -1,82 +1,102 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import type { SiteTextsConfig } from '~/types/megafoto'
-
-const LOCAL_CONFIG_PATH = resolve(process.cwd(), '.data/config.json')
+import { sql } from 'drizzle-orm'
+import { sanitizePlatformDictionary } from '~/shared/defaults'
+import type { PlatformDictionary } from '~/types/megafoto'
+import { getDb, isDatabaseConfigured } from './db'
+import { getLocalDictionaryConfig, updateLocalDictionaryConfig } from './localStore'
+import { findBlockedWordInText } from './moderation'
 
 export interface PersistedSiteConfig {
-  texts: SiteTextsConfig
+  dictionary: PlatformDictionary
   blockedWords: string[]
 }
 
-export const DEFAULT_SITE_TEXTS: SiteTextsConfig = {
-  splashTitle: 'GRÊMIO',
-  headerBrand: 'DALEVUELTA',
-  headerSub: '360° MEGAFOTOPRO',
-  headerRightTitle: 'ARENA DO GRÊMIO',
-  headerRightSub: 'DUCKER',
-  homeTeam: 'GRE',
-  homeScore: '3',
-  awayTeam: 'MIR',
-  awayScore: '0',
-  matchMinute: "84'",
-  posterBrand: 'MEGAFOTO // DALEVUELTA // DUCKER',
-  posterVenue: 'ARENA DO GRÊMIO'
-}
-
 const DEFAULT_BLOCKED_WORDS = ['idiota', 'palavrao', 'spam']
+const CONFIG_KEY = 'main'
 
 let cachedConfig: PersistedSiteConfig | null = null
+let cachedAt = 0
+let tableReady = false
+const CACHE_TTL_MS = 10_000
 
-function persistConfig(cfg: PersistedSiteConfig): void {
-  try {
-    mkdirSync(dirname(LOCAL_CONFIG_PATH), { recursive: true })
-    const tmp = `${LOCAL_CONFIG_PATH}.tmp`
-    writeFileSync(tmp, JSON.stringify(cfg, null, 2), 'utf-8')
-    renameSync(tmp, LOCAL_CONFIG_PATH)
-  } catch {
-    // Keep in-memory fallback if filesystem is read-only
+interface LegacyStoredShape {
+  texts?: Partial<Record<string, string>>
+  dictionary?: Partial<PlatformDictionary> & { headerSub?: unknown }
+  blockedWords?: unknown[]
+}
+
+function normalizeConfig(parsed: LegacyStoredShape): PersistedSiteConfig {
+  return {
+    dictionary: sanitizePlatformDictionary(parsed.dictionary, parsed.texts ?? {}),
+    blockedWords: Array.isArray(parsed.blockedWords)
+      ? parsed.blockedWords.map((w) => String(w).trim().toLowerCase()).filter(Boolean)
+      : [...DEFAULT_BLOCKED_WORDS]
   }
 }
 
-export function getSiteConfig(): PersistedSiteConfig {
-  if (cachedConfig) return cachedConfig
+async function ensureConfigTable(db: NonNullable<ReturnType<typeof getDb>>): Promise<void> {
+  if (tableReady) return
+  await db.execute(
+    sql`CREATE TABLE IF NOT EXISTS site_config (key text PRIMARY KEY, value text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())`
+  )
+  tableReady = true
+}
 
-  if (existsSync(LOCAL_CONFIG_PATH)) {
-    try {
-      const raw = readFileSync(LOCAL_CONFIG_PATH, 'utf-8')
-      const parsed = JSON.parse(raw) as Partial<PersistedSiteConfig>
-      cachedConfig = {
-        texts: { ...DEFAULT_SITE_TEXTS, ...(parsed.texts ?? {}) },
-        blockedWords: Array.isArray(parsed.blockedWords)
-          ? parsed.blockedWords
-              .map((w) => String(w).trim().toLowerCase())
-              .filter(Boolean)
-          : [...DEFAULT_BLOCKED_WORDS]
-      }
-      return cachedConfig
-    } catch {
-      // Fall through to default seed
+async function readDbConfig(): Promise<PersistedSiteConfig | null> {
+  const db = getDb()
+  if (!db) return null
+  await ensureConfigTable(db)
+  const result = await db.execute(sql`SELECT value FROM site_config WHERE key = ${CONFIG_KEY} LIMIT 1`)
+  const row = (result.rows as Array<{ value: string }> | undefined)?.[0]
+  return row ? normalizeConfig(JSON.parse(row.value) as LegacyStoredShape) : null
+}
+
+async function writeDbConfig(cfg: PersistedSiteConfig): Promise<void> {
+  const db = getDb()
+  if (!db) return
+  await ensureConfigTable(db)
+  const value = JSON.stringify(cfg)
+  await db.execute(
+    sql`INSERT INTO site_config (key, value, updated_at) VALUES (${CONFIG_KEY}, ${value}, now())
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`
+  )
+}
+
+export async function getSiteConfig(): Promise<PersistedSiteConfig> {
+  const dbConfigured = isDatabaseConfigured()
+  if (cachedConfig && (!dbConfigured || Date.now() - cachedAt < CACHE_TTL_MS)) {
+    return cachedConfig
+  }
+
+  if (dbConfigured) {
+    const fromDb = await readDbConfig()
+    if (fromDb) {
+      cachedConfig = fromDb
+      cachedAt = Date.now()
+      return fromDb
     }
+    const seed = normalizeConfig({})
+    await writeDbConfig(seed)
+    cachedConfig = seed
+    cachedAt = Date.now()
+    return seed
   }
 
-  cachedConfig = {
-    texts: { ...DEFAULT_SITE_TEXTS },
-    blockedWords: [...DEFAULT_BLOCKED_WORDS]
-  }
-  persistConfig(cachedConfig)
+  cachedConfig = getLocalDictionaryConfig()
+  cachedAt = Date.now()
   return cachedConfig
 }
 
-export function updateSiteConfig(patch: {
-  texts?: Partial<SiteTextsConfig>
+export async function updateSiteConfig(patch: {
+  dictionary?: Partial<PlatformDictionary>
   blockedWords?: string[]
-}): PersistedSiteConfig {
-  const current = getSiteConfig()
-  const nextTexts: SiteTextsConfig = {
-    ...current.texts,
-    ...(patch.texts ?? {})
-  }
+}): Promise<PersistedSiteConfig> {
+  const current = await getSiteConfig()
+  const nextDictionary: PlatformDictionary = sanitizePlatformDictionary({
+    ...current.dictionary,
+    ...(patch.dictionary ?? {}),
+    sponsor1: patch.dictionary?.sponsor1 ?? current.dictionary.sponsor1,
+    sponsor2: patch.dictionary?.sponsor2 ?? current.dictionary.sponsor2
+  })
   const nextBlocked =
     patch.blockedWords !== undefined
       ? Array.from(
@@ -88,34 +108,20 @@ export function updateSiteConfig(patch: {
         )
       : current.blockedWords
 
-  cachedConfig = {
-    texts: nextTexts,
-    blockedWords: nextBlocked
+  const next: PersistedSiteConfig = { dictionary: nextDictionary, blockedWords: nextBlocked }
+
+  if (isDatabaseConfigured()) {
+    await writeDbConfig(next)
+  } else {
+    updateLocalDictionaryConfig(next)
   }
-  persistConfig(cachedConfig)
-  return cachedConfig
+
+  cachedConfig = next
+  cachedAt = Date.now()
+  return next
 }
 
-function normalizeForMatch(input: string): string {
-  return input
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-}
-
-export function findBlockedWord(...inputs: string[]): string | null {
-  const { blockedWords } = getSiteConfig()
-  if (!blockedWords.length) return null
-
-  const combined = normalizeForMatch(inputs.join(' '))
-  for (const rawWord of blockedWords) {
-    const word = normalizeForMatch(rawWord).trim()
-    if (!word) continue
-    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const boundaryRegex = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i')
-    if (boundaryRegex.test(combined)) {
-      return rawWord
-    }
-  }
-  return null
+export async function findBlockedWord(...inputs: string[]): Promise<string | null> {
+  const { blockedWords } = await getSiteConfig()
+  return findBlockedWordInText(blockedWords, ...inputs)
 }

@@ -3,15 +3,6 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useMegafotoState } from '~/composables/useMegafotoState'
 import type { DeleteTagApiResponse, FanTag, UpdateTagApiResponse } from '~/types/megafoto'
 
-const SECTORS = [
-  'SETOR SUL / SUPERIOR',
-  'SETOR SUL / INFERIOR',
-  'SETOR NORTE / GERAL',
-  'SETOR CENTRAL / GOLD',
-  'SETOR LESTE / GRAMADO',
-  'SETOR OESTE / SUPERIOR'
-]
-
 const props = withDefaults(
   defineProps<{
     tag: FanTag
@@ -33,7 +24,7 @@ const emit = defineEmits<{
   (e: 'generate-poster', tag: FanTag): void
 }>()
 
-const { updateTag, removeTag } = useMegafotoState()
+const { matchSectorLabels, resolvedTexts, updateTag, removeTag } = useMegafotoState()
 const { $gsap } = useNuxtApp()
 const cardEl = ref<HTMLElement | null>(null)
 
@@ -45,8 +36,16 @@ const actionError = ref<string | null>(null)
 
 const editForm = reactive({
   name: '',
-  sector: SECTORS[0] ?? 'SETOR SUL / SUPERIOR',
+  sector: '',
   comment: ''
+})
+
+const editableSectors = computed(() => {
+  const base = [...matchSectorLabels.value]
+  if (props.tag.sector && !base.includes(props.tag.sector)) {
+    base.unshift(props.tag.sector)
+  }
+  return base
 })
 
 const isOwner = computed(() => Boolean(props.tag.is_owner))
@@ -56,7 +55,6 @@ const EDGE = 16
 const TOP_SAFE = 72
 const BOTTOM_SAFE = 56
 
-/** Card flutua ao lado do marcador (direita, ou esquerda se não couber); bottom-sheet no mobile */
 const cardStyle = computed(() => {
   const vw = props.viewportWidth || (import.meta.client ? window.innerWidth : 1280)
   const vh = props.viewportHeight || (import.meta.client ? window.innerHeight : 720)
@@ -110,7 +108,7 @@ watch(
 function startEditing(): void {
   if (!isOwner.value) return
   editForm.name = props.tag.name
-  editForm.sector = SECTORS.includes(props.tag.sector) ? props.tag.sector : SECTORS[0]!
+  editForm.sector = props.tag.sector || editableSectors.value[0] || ''
   editForm.comment = props.tag.comment
   actionError.value = null
   confirmDelete.value = false
@@ -186,7 +184,7 @@ async function confirmRemove(): Promise<void> {
 </script>
 
 <template>
-  <!-- Estado fechado: marcador de alto contraste visível sobre a arquibancada -->
+  <!-- Estado fechado: marcador visível sobre a arquibancada -->
   <button
     v-if="showMarker !== false"
     type="button"
@@ -288,7 +286,7 @@ async function confirmRemove(): Promise<void> {
               v-model="editForm.sector"
               class="w-full rounded-lg border border-white/15 bg-[#141518] px-3 py-1.5 font-condensed text-sm font-bold uppercase tracking-wide text-[#009FE3] focus:border-[#009FE3] focus:outline-none sm:py-2 sm:text-base"
             >
-              <option v-for="sec in SECTORS" :key="sec" :value="sec">{{ sec }}</option>
+              <option v-for="sec in editableSectors" :key="sec" :value="sec">{{ sec }}</option>
             </select>
           </label>
 
@@ -325,13 +323,13 @@ async function confirmRemove(): Promise<void> {
           </div>
         </form>
 
-        <!-- Modo Visualização (Infobox padrão) -->
+        <!-- Modo Visualização -->
         <template v-else>
           <p
             v-if="isOwner"
             class="mb-1 font-mono text-[10px] uppercase tracking-widest text-[#F5C542]"
           >
-            ● SUA MARCAÇÃO
+            ● {{ resolvedTexts.ownerBadgeLabel }}
           </p>
 
           <h3
@@ -353,7 +351,7 @@ async function confirmRemove(): Promise<void> {
             class="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-[#009FE3] py-2.5 font-condensed text-base font-bold uppercase tracking-wide text-black transition-colors hover:bg-white sm:mt-5 sm:py-3 sm:text-lg"
             @click.stop="emit('generate-poster', tag)"
           >
-            COMPARTILHAR VISÃO
+            {{ resolvedTexts.shareButtonLabel }}
             <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4 12L12 4M12 4H5.5M12 4V10.5" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
             </svg>

@@ -1,7 +1,7 @@
 import type OpenSeadragon from 'openseadragon'
 import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { registerGigapixelBridge, useMegafotoState } from './useMegafotoState'
-import type { FanTag, GigapixelConfig, ProjectedMarker } from '~/types/megafoto'
+import type { FanTag, MatchConfig, ProjectedMarker } from '~/types/megafoto'
 
 function wrapUnitX(val: number): number {
   const wrapped = ((val % 1) + 1) % 1
@@ -9,24 +9,13 @@ function wrapUnitX(val: number): number {
 }
 
 export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
-  const runtimeConfig = useRuntimeConfig()
-  const megafotoCfg = runtimeConfig.public.megafoto as unknown as GigapixelConfig
-
-  const imageWidth = megafotoCfg.imageWidth || 16384
-  const imageHeight = megafotoCfg.imageHeight || 6256
-  const tileSize = megafotoCfg.tileSize || 256
-  const tilesBaseUrl = (megafotoCfg.tilesBaseUrl || '/tiles').replace(/\/$/, '')
-  const imageAspect = imageHeight / imageWidth
-
-  const xyzMaxZoom = Math.max(0, Math.ceil(Math.log2(Math.max(imageWidth, imageHeight) / tileSize)))
-  const osdMaxLevel = Math.max(0, Math.ceil(Math.log2(Math.max(imageWidth, imageHeight))))
-  const osdMinLevel = Math.max(0, osdMaxLevel - xyzMaxZoom)
-
   const projectedMarkers = ref<ProjectedMarker[]>([])
   const activeMarkerPosition = ref<{ xPx: number; yPx: number } | null>(null)
   const pendingPixelPosition = ref<{ xPx: number; yPx: number } | null>(null)
 
   const {
+    activeMatch,
+    resolvedTexts,
     tags,
     activeTag,
     pendingPoint,
@@ -39,8 +28,21 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
 
   let osdViewer: OpenSeadragon.Viewer | null = null
   let osdNs: typeof OpenSeadragon | null = null
+  let activeImageAspect = 0.5
+  let isMounted = false
 
-  function syncBounds(): void {
+  function destroyOsd(): void {
+    registerGigapixelBridge(null)
+    if (osdViewer) {
+      osdViewer.destroy()
+      osdViewer = null
+    }
+    projectedMarkers.value = []
+    activeMarkerPosition.value = null
+    pendingPixelPosition.value = null
+  }
+
+  function syncBounds(imageWidth: number, imageAspect: number): void {
     if (!osdViewer) return
     const container = osdViewer.container
     const cw = container?.clientWidth || window.innerWidth || 1
@@ -61,28 +63,34 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
 
   function resolveClosestWrappedPoint(x: number, y: number): { xPx: number; yPx: number } | null {
     if (!osdViewer || !osdNs || !osdViewer.world.getItemCount()) return null
-    const curCenter = osdViewer.viewport.getCenter(true)
-    const curBase = Math.floor(curCenter.x)
-    const candidates = [curBase - 1 + x, curBase + x, curBase + 1 + x]
-    let bestX = candidates[1] ?? x
-    let bestDist = Infinity
-    for (const candidate of candidates) {
-      const dist = Math.abs(candidate - curCenter.x)
-      if (dist < bestDist) {
-        bestDist = dist
-        bestX = candidate
+    const wrapHorizontal = activeMatch.value?.wrapHorizontal ?? true
+    let targetX = x
+
+    if (wrapHorizontal) {
+      const curCenter = osdViewer.viewport.getCenter(true)
+      const curBase = Math.floor(curCenter.x)
+      const candidates = [curBase - 1 + x, curBase + x, curBase + 1 + x]
+      let bestDist = Infinity
+      for (const candidate of candidates) {
+        const dist = Math.abs(candidate - curCenter.x)
+        if (dist < bestDist) {
+          bestDist = dist
+          targetX = candidate
+        }
       }
     }
-    const px = osdViewer.viewport.pixelFromPoint(new osdNs.Point(bestX, y), true)
+
+    const px = osdViewer.viewport.pixelFromPoint(new osdNs.Point(targetX, y), true)
     return { xPx: px.x, yPx: px.y }
   }
 
   function updateProjections(): void {
     if (!osdViewer || !osdNs || !osdViewer.world.getItemCount()) return
 
+    const wrapHorizontal = activeMatch.value?.wrapHorizontal ?? true
     setCurrentZoom(osdViewer.viewport.getZoom(true))
     const center = osdViewer.viewport.getCenter(true)
-    setViewCenter(wrapUnitX(center.x), center.y)
+    setViewCenter(wrapHorizontal ? wrapUnitX(center.x) : Math.min(1, Math.max(0, center.x)), center.y)
 
     const bounds = osdViewer.viewport.getBoundsNoRotate(true)
     const minX = bounds.x - 0.05
@@ -91,11 +99,13 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
 
     for (const tag of tags.value) {
       if (tag.y < bounds.y - 0.08 || tag.y > bounds.y + bounds.height + 0.08) continue
-      const startWrap = Math.ceil(minX - tag.x)
-      const endWrap = Math.floor(maxX - tag.x)
+
+      const startWrap = wrapHorizontal ? Math.ceil(minX - tag.x) : 0
+      const endWrap = wrapHorizontal ? Math.floor(maxX - tag.x) : 0
 
       for (let k = startWrap; k <= endWrap; k++) {
         const virtualX = tag.x + k
+        if (!wrapHorizontal && (virtualX < minX || virtualX > maxX)) continue
         const px = osdViewer.viewport.pixelFromPoint(new osdNs.Point(virtualX, tag.y), true)
         nextMarkers.push({
           key: `${tag.id}:w${k}`,
@@ -127,19 +137,24 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
   function focusTag(tag: FanTag): void {
     setActiveTag(tag)
     if (!osdViewer || !osdNs) return
-    const curCenter = osdViewer.viewport.getCenter(true)
-    const curBase = Math.floor(curCenter.x)
-    const candidates = [curBase - 1 + tag.x, curBase + tag.x, curBase + 1 + tag.x]
-    let bestX = candidates[1] ?? tag.x
-    let bestDist = Infinity
-    for (const candidate of candidates) {
-      const d = Math.abs(candidate - curCenter.x)
-      if (d < bestDist) {
-        bestDist = d
-        bestX = candidate
+    const wrapHorizontal = activeMatch.value?.wrapHorizontal ?? true
+    let bestX = tag.x
+
+    if (wrapHorizontal) {
+      const curCenter = osdViewer.viewport.getCenter(true)
+      const curBase = Math.floor(curCenter.x)
+      const candidates = [curBase - 1 + tag.x, curBase + tag.x, curBase + 1 + tag.x]
+      let bestDist = Infinity
+      for (const candidate of candidates) {
+        const d = Math.abs(candidate - curCenter.x)
+        if (d < bestDist) {
+          bestDist = d
+          bestX = candidate
+        }
       }
     }
-    const targetY = Math.min(imageAspect, Math.max(0, tag.y))
+
+    const targetY = Math.min(activeImageAspect, Math.max(0, tag.y))
     osdViewer.viewport.panTo(new osdNs.Point(bestX, targetY), false)
     if (osdViewer.viewport.getZoom(true) < 2.2) {
       osdViewer.viewport.zoomTo(2.4, new osdNs.Point(bestX, targetY), false)
@@ -148,21 +163,32 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
     updateProjections()
   }
 
-  watch(
-    [tags, activeTag, pendingPoint],
-    () => {
-      updateProjections()
-    },
-    { deep: false }
-  )
+  async function initMatchViewer(
+    match: Pick<
+      MatchConfig,
+      'imageWidth' | 'imageHeight' | 'tileSize' | 'tilesBaseUrl' | 'wrapHorizontal'
+    >
+  ): Promise<void> {
+    if (!import.meta.client || !isMounted || !containerRef.value) return
+    destroyOsd()
 
-  onMounted(async () => {
-    if (!import.meta.client || !containerRef.value) return
+    if (!osdNs) {
+      const imported = await import('openseadragon')
+      osdNs = ((imported as unknown as { default?: typeof OpenSeadragon }).default ??
+        imported) as unknown as typeof OpenSeadragon
+    }
 
-    const imported = await import('openseadragon')
-    const OSD = ((imported as unknown as { default?: typeof OpenSeadragon }).default ??
-      imported) as unknown as typeof OpenSeadragon
-    osdNs = OSD
+    const OSD = osdNs
+    const imageWidth = match.imageWidth
+    const imageHeight = match.imageHeight
+    const tileSize = match.tileSize || 256
+    const tilesBaseUrl = match.tilesBaseUrl.replace(/\/+$/, '')
+    const wrapHorizontal = match.wrapHorizontal
+    activeImageAspect = imageHeight / imageWidth
+
+    const xyzMaxZoom = Math.max(0, Math.ceil(Math.log2(Math.max(imageWidth, imageHeight) / tileSize)))
+    const osdMaxLevel = Math.max(0, Math.ceil(Math.log2(Math.max(imageWidth, imageHeight))))
+    const osdMinLevel = Math.max(0, osdMaxLevel - xyzMaxZoom)
 
     const tileSource = new OSD.TileSource({
       width: imageWidth,
@@ -177,9 +203,9 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
       const scale = 1 / 2 ** (xyzMaxZoom - z)
       const cols = Math.max(1, Math.ceil((imageWidth * scale) / tileSize))
       const rows = Math.max(1, Math.ceil((imageHeight * scale) / tileSize))
-      const wrappedX = ((x % cols) + cols) % cols
+      const resolvedX = wrapHorizontal ? ((x % cols) + cols) % cols : Math.min(cols - 1, Math.max(0, x))
       const clampedY = Math.min(rows - 1, Math.max(0, y))
-      return `${tilesBaseUrl}/${z}/${wrappedX}/${clampedY}.jpg`
+      return `${tilesBaseUrl}/${z}/${resolvedX}/${clampedY}.jpg`
     }
 
     const viewer = OSD({
@@ -190,7 +216,7 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
       springStiffness: 15,
       animationTime: 0.4,
       zoomPerScroll: 1.35,
-      wrapHorizontal: true,
+      wrapHorizontal,
       wrapVertical: false,
       panHorizontal: true,
       panVertical: true,
@@ -224,19 +250,21 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
       },
       flyTo: (x: number, y: number, zoom?: number) => {
         if (!osdNs) return
-        const curCenter = viewer.viewport.getCenter(true)
-        const curBase = Math.floor(curCenter.x)
-        const candidates = [curBase - 1 + x, curBase + x, curBase + 1 + x]
-        let bestX = candidates[1] ?? x
-        let bestDist = Infinity
-        for (const candidate of candidates) {
-          const d = Math.abs(candidate - curCenter.x)
-          if (d < bestDist) {
-            bestDist = d
-            bestX = candidate
+        let bestX = x
+        if (wrapHorizontal) {
+          const curCenter = viewer.viewport.getCenter(true)
+          const curBase = Math.floor(curCenter.x)
+          const candidates = [curBase - 1 + x, curBase + x, curBase + 1 + x]
+          let bestDist = Infinity
+          for (const candidate of candidates) {
+            const d = Math.abs(candidate - curCenter.x)
+            if (d < bestDist) {
+              bestDist = d
+              bestX = candidate
+            }
           }
         }
-        const clampedY = Math.min(imageAspect, Math.max(0, y))
+        const clampedY = Math.min(activeImageAspect, Math.max(0, y))
         viewer.viewport.panTo(new osdNs.Point(bestX, clampedY), false)
         if (zoom !== undefined) {
           viewer.viewport.zoomTo(zoom)
@@ -251,13 +279,13 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
     })
 
     viewer.addHandler('open', () => {
-      syncBounds()
+      syncBounds(imageWidth, activeImageAspect)
       viewer.viewport.goHome(true)
       updateProjections()
     })
 
     viewer.addHandler('resize', () => {
-      syncBounds()
+      syncBounds(imageWidth, activeImageAspect)
       updateProjections()
     })
 
@@ -282,31 +310,50 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
       const existingOwn = tags.value.find((t) => t.is_owner)
       if (existingOwn) {
         focusTag(existingOwn)
-        showNotice(
-          'Apenas 1 marcação por sessão. Edite ou exclua seu pin dourado para mudar de lugar.'
-        )
+        showNotice(resolvedTexts.value.onePinNotice)
         return
       }
 
       const vpPoint = viewer.viewport.pointFromPixel(event.position, true)
-      const wrappedX = wrapUnitX(vpPoint.x)
-      const clampedY = Math.min(imageAspect, Math.max(0, vpPoint.y))
+      const resolvedX = wrapHorizontal ? wrapUnitX(vpPoint.x) : Math.min(1, Math.max(0, vpPoint.x))
+      const clampedY = Math.min(activeImageAspect, Math.max(0, vpPoint.y))
 
       setPendingPoint({
-        x: wrappedX,
+        x: resolvedX,
         y: clampedY,
         xPx: event.position.x,
         yPx: event.position.y
       })
     })
+  }
+
+  watch(
+    [tags, activeTag, pendingPoint],
+    () => {
+      updateProjections()
+    },
+    { deep: false }
+  )
+
+  watch(
+    () => activeMatch.value?.id,
+    (newId) => {
+      if (isMounted && newId && activeMatch.value) {
+        void initMatchViewer(activeMatch.value)
+      }
+    }
+  )
+
+  onMounted(async () => {
+    isMounted = true
+    if (activeMatch.value) {
+      await initMatchViewer(activeMatch.value)
+    }
   })
 
   onBeforeUnmount(() => {
-    registerGigapixelBridge(null)
-    if (osdViewer) {
-      osdViewer.destroy()
-      osdViewer = null
-    }
+    isMounted = false
+    destroyOsd()
   })
 
   return {

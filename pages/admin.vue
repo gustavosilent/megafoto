@@ -1,8 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import type { AdminOverviewResponse, FanTag, SiteTextsConfig } from '~/types/megafoto'
+import { DEFAULT_MATCH_SECTORS, DEFAULT_PLATFORM_DICTIONARY, normalizeSlug } from '~/shared/defaults'
+import type {
+  AdminOverviewResponse,
+  FanTag,
+  MatchConfig,
+  MatchSector,
+  MatchSummary,
+  PlatformDictionary,
+  PublicLogoItem
+} from '~/types/megafoto'
 
-type AdminTab = 'tags' | 'words' | 'texts'
+type AdminTab = 'tags' | 'matches' | 'dictionary' | 'words'
 
 const authenticated = ref(false)
 const checkingSession = ref(true)
@@ -12,41 +21,115 @@ const isLoggingIn = ref(false)
 
 const activeTab = ref<AdminTab>('tags')
 const searchQuery = ref('')
+const filterMatchId = ref('')
 const isLoadingOverview = ref(false)
 const statusToast = ref<string | null>(null)
-const deletingId = ref<string | null>(null)
+const deletingTagId = ref<string | null>(null)
+const savingTagId = ref<string | null>(null)
+const editingTagId = ref<string | null>(null)
 const isSavingConfig = ref(false)
+const isSavingMatch = ref(false)
+const deletingMatchId = ref<string | null>(null)
+
+const tagEditForm = reactive({
+  name: '',
+  sector: '',
+  comment: ''
+})
 
 const tagsList = ref<FanTag[]>([])
-const totalTags = ref(0)
-const visitors = ref(0)
+const matchesList = ref<MatchConfig[]>([])
+const matchSummaries = ref<MatchSummary[]>([])
+const globalStats = ref({ globalVisitors: 0, globalTags: 0, totalMatches: 0 })
 const blockedWords = ref<string[]>([])
 const newWordInput = ref('')
+const publicLogos = ref<PublicLogoItem[]>([])
+const isLoadingLogos = ref(false)
 
-const textsForm = reactive<SiteTextsConfig>({
-  splashTitle: 'GRÊMIO',
-  headerBrand: 'DALEVUELTA',
-  headerSub: '360° MEGAFOTOPRO',
-  headerRightTitle: 'ARENA DO GRÊMIO',
-  headerRightSub: 'DUCKER',
+const dictionaryForm = reactive<PlatformDictionary>({
+  ...DEFAULT_PLATFORM_DICTIONARY,
+  sponsor1: { ...DEFAULT_PLATFORM_DICTIONARY.sponsor1 },
+  sponsor2: { ...DEFAULT_PLATFORM_DICTIONARY.sponsor2 }
+})
+
+const sponsorSlots = computed(() => [
+  { key: 'sponsor1' as const, label: 'PATROCINADOR 1', slot: dictionaryForm.sponsor1 },
+  { key: 'sponsor2' as const, label: 'PATROCINADOR 2', slot: dictionaryForm.sponsor2 }
+])
+
+const editingMatchId = ref<string | null>(null)
+const showMatchForm = ref(false)
+const slugManuallyEdited = ref(false)
+
+const matchForm = reactive<{
+  slug: string
+  title: string
+  matchDate: string
+  isPublished: boolean
+  isFeatured: boolean
+  tilesBaseUrl: string
+  previewImageUrl: string
+  imageWidth: number
+  imageHeight: number
+  tileSize: number
+  wrapHorizontal: boolean
+  homeTeam: string
+  homeScore: string
+  awayTeam: string
+  awayScore: string
+  matchMinute: string
+  venue: string
+  competition: string
+  splashTitle: string
+  headerRightTitle: string
+  headerRightSub: string
+  posterVenue: string
+  seoTitle: string
+  seoDescription: string
+  sectors: MatchSector[]
+}>({
+  slug: '',
+  title: '',
+  matchDate: new Date().toISOString().slice(0, 16),
+  isPublished: true,
+  isFeatured: false,
+  tilesBaseUrl: '/tiles',
+  previewImageUrl: '',
+  imageWidth: 16384,
+  imageHeight: 6256,
+  tileSize: 256,
+  wrapHorizontal: true,
   homeTeam: 'GRE',
-  homeScore: '3',
-  awayTeam: 'MIR',
+  homeScore: '0',
+  awayTeam: 'ADV',
   awayScore: '0',
-  matchMinute: "84'",
-  posterBrand: 'MEGAFOTO // DALEVUELTA // DUCKER',
-  posterVenue: 'ARENA DO GRÊMIO'
+  matchMinute: "90'",
+  venue: 'ESTÁDIO PRINCIPAL',
+  competition: '',
+  splashTitle: '',
+  headerRightTitle: '',
+  headerRightSub: '',
+  posterVenue: '',
+  seoTitle: '',
+  seoDescription: '',
+  sectors: DEFAULT_MATCH_SECTORS.map((s) => ({ ...s }))
 })
 
 const filteredTags = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
-  if (!q) return tagsList.value
-  return tagsList.value.filter(
-    (t) =>
+  const matchFilter = filterMatchId.value
+  return tagsList.value.filter((t) => {
+    if (matchFilter && t.match_id !== matchFilter) return false
+    if (!q) return true
+    return (
       t.name.toLowerCase().includes(q) ||
       t.sector.toLowerCase().includes(q) ||
-      t.comment.toLowerCase().includes(q)
-  )
+      t.comment.toLowerCase().includes(q) ||
+      (t.match_title ?? '').toLowerCase().includes(q) ||
+      (t.match_slug ?? '').toLowerCase().includes(q) ||
+      t.id.toLowerCase().includes(q)
+    )
+  })
 })
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -55,18 +138,46 @@ function notify(msg: string): void {
   if (toastTimer) clearTimeout(toastTimer)
   toastTimer = setTimeout(() => {
     statusToast.value = null
-  }, 3500)
+  }, 3800)
+}
+
+function applyDictionaryToForm(next: PlatformDictionary): void {
+  const { sponsor1, sponsor2, ...rest } = next
+  Object.assign(dictionaryForm, rest)
+  Object.assign(dictionaryForm.sponsor1, sponsor1 ?? { text: '', image: '', link: '' })
+  Object.assign(dictionaryForm.sponsor2, sponsor2 ?? { text: '', image: '', link: '' })
+}
+
+async function loadPublicLogos(): Promise<void> {
+  isLoadingLogos.value = true
+  try {
+    const res = await $fetch<{ logos: PublicLogoItem[] }>('/api/admin/logos')
+    publicLogos.value = Array.isArray(res.logos) ? res.logos : []
+  } catch {
+    publicLogos.value = []
+  } finally {
+    isLoadingLogos.value = false
+  }
 }
 
 async function loadOverview(): Promise<void> {
   isLoadingOverview.value = true
   try {
-    const res = await $fetch<AdminOverviewResponse>('/api/admin/overview')
+    const [res] = await Promise.all([
+      $fetch<AdminOverviewResponse>('/api/admin/overview', {
+        query: {
+          q: searchQuery.value.trim() || undefined,
+          matchId: filterMatchId.value || undefined
+        }
+      }),
+      loadPublicLogos()
+    ])
     tagsList.value = res.tags
-    totalTags.value = res.totalTags
-    visitors.value = res.visitors
+    matchesList.value = res.matches
+    matchSummaries.value = res.matchSummaries
+    globalStats.value = res.stats
     blockedWords.value = [...res.blockedWords]
-    Object.assign(textsForm, res.texts)
+    applyDictionaryToForm(res.dictionary)
   } finally {
     isLoadingOverview.value = false
   }
@@ -96,23 +207,239 @@ async function handleLogout(): Promise<void> {
   await $fetch('/api/admin/logout', { method: 'POST' })
   authenticated.value = false
   tagsList.value = []
+  matchesList.value = []
+}
+
+// ---- Tag Moderation (Search, Filter, Inline Edit, Delete) ----
+function startEditTag(tag: FanTag): void {
+  editingTagId.value = tag.id
+  tagEditForm.name = tag.name
+  tagEditForm.sector = tag.sector
+  tagEditForm.comment = tag.comment
+}
+
+function cancelEditTag(): void {
+  editingTagId.value = null
+}
+
+async function saveAdminTagEdit(id: string): Promise<void> {
+  if (savingTagId.value) return
+  savingTagId.value = id
+  try {
+    const res = await $fetch<{ tag: FanTag }>(`/api/admin/tags/${id}`, {
+      method: 'PATCH',
+      body: {
+        name: tagEditForm.name.trim(),
+        sector: tagEditForm.sector.trim(),
+        comment: tagEditForm.comment.trim()
+      }
+    })
+    tagsList.value = tagsList.value.map((t) => (t.id === id ? res.tag : t))
+    editingTagId.value = null
+    notify('Marcação atualizada.')
+  } catch {
+    notify('Erro ao atualizar marcação.')
+  } finally {
+    savingTagId.value = null
+  }
 }
 
 async function deleteTag(id: string): Promise<void> {
-  if (deletingId.value) return
-  deletingId.value = id
+  if (deletingTagId.value) return
+  deletingTagId.value = id
   try {
     await $fetch(`/api/admin/tags/${id}`, { method: 'DELETE' })
     tagsList.value = tagsList.value.filter((t) => t.id !== id)
-    totalTags.value = Math.max(0, totalTags.value - 1)
+    globalStats.value.globalTags = Math.max(0, globalStats.value.globalTags - 1)
     notify('Marcação excluída permanentemente.')
   } catch {
     notify('Não foi possível excluir a marcação.')
   } finally {
-    deletingId.value = null
+    deletingTagId.value = null
   }
 }
 
+// ---- Match CRUD (Multi-Match + R2 URL + Dimensions in DB + Per-Match Texts) ----
+function resetMatchFormForNew(): void {
+  editingMatchId.value = null
+  slugManuallyEdited.value = false
+  Object.assign(matchForm, {
+    slug: '',
+    title: '',
+    matchDate: new Date().toISOString().slice(0, 16),
+    isPublished: true,
+    isFeatured: false,
+    tilesBaseUrl: 'https://',
+    previewImageUrl: '',
+    imageWidth: 16384,
+    imageHeight: 6256,
+    tileSize: 256,
+    wrapHorizontal: true,
+    homeTeam: 'GRE',
+    homeScore: '0',
+    awayTeam: 'ADV',
+    awayScore: '0',
+    matchMinute: "90'",
+    venue: 'ARENA DO GRÊMIO',
+    competition: '',
+    splashTitle: '',
+    headerRightTitle: '',
+    headerRightSub: '',
+    posterVenue: '',
+    seoTitle: '',
+    seoDescription: '',
+    sectors: DEFAULT_MATCH_SECTORS.map((s) => ({ ...s }))
+  })
+  showMatchForm.value = true
+}
+
+function openEditMatch(match: MatchConfig): void {
+  editingMatchId.value = match.id
+  slugManuallyEdited.value = true
+  Object.assign(matchForm, {
+    slug: match.slug,
+    title: match.title,
+    matchDate: match.matchDate ? match.matchDate.slice(0, 16) : '',
+    isPublished: match.isPublished,
+    isFeatured: match.isFeatured,
+    tilesBaseUrl: match.tilesBaseUrl,
+    previewImageUrl: match.previewImageUrl || '',
+    imageWidth: match.imageWidth,
+    imageHeight: match.imageHeight,
+    tileSize: match.tileSize,
+    wrapHorizontal: match.wrapHorizontal,
+    homeTeam: match.homeTeam,
+    homeScore: match.homeScore,
+    awayTeam: match.awayTeam,
+    awayScore: match.awayScore,
+    matchMinute: match.matchMinute,
+    venue: match.venue,
+    competition: match.competition,
+    splashTitle: match.splashTitle || '',
+    headerRightTitle: match.headerRightTitle || '',
+    headerRightSub: match.headerRightSub || '',
+    posterVenue: match.posterVenue || '',
+    seoTitle: match.seoTitle || '',
+    seoDescription: match.seoDescription || '',
+    sectors: match.sectors.map((s) => ({ ...s }))
+  })
+  showMatchForm.value = true
+}
+
+function onMatchTitleInput(): void {
+  if (!editingMatchId.value && !slugManuallyEdited.value) {
+    matchForm.slug = normalizeSlug(matchForm.title)
+  }
+}
+
+function addSectorRow(): void {
+  matchForm.sectors.push({
+    id: `sector-${matchForm.sectors.length + 1}`,
+    label: 'NOVO SETOR',
+    shortLabel: 'SETOR',
+    x: 0.5,
+    y: 0.3,
+    zoom: 2.5
+  })
+}
+
+function removeSectorRow(idx: number): void {
+  if (matchForm.sectors.length <= 1) return
+  matchForm.sectors.splice(idx, 1)
+}
+
+async function saveMatch(): Promise<void> {
+  if (isSavingMatch.value) return
+  isSavingMatch.value = true
+  try {
+    const body = {
+      slug: normalizeSlug(matchForm.slug || matchForm.title),
+      title: matchForm.title.trim(),
+      matchDate: matchForm.matchDate ? new Date(matchForm.matchDate).toISOString() : null,
+      isPublished: matchForm.isPublished,
+      isFeatured: matchForm.isFeatured,
+      tilesBaseUrl: matchForm.tilesBaseUrl.trim(),
+      previewImageUrl: matchForm.previewImageUrl.trim() || null,
+      imageWidth: Number(matchForm.imageWidth),
+      imageHeight: Number(matchForm.imageHeight),
+      tileSize: Number(matchForm.tileSize),
+      wrapHorizontal: matchForm.wrapHorizontal,
+      homeTeam: matchForm.homeTeam.trim(),
+      homeScore: matchForm.homeScore.trim(),
+      awayTeam: matchForm.awayTeam.trim(),
+      awayScore: matchForm.awayScore.trim(),
+      matchMinute: matchForm.matchMinute.trim(),
+      venue: matchForm.venue.trim(),
+      competition: matchForm.competition.trim(),
+      splashTitle: matchForm.splashTitle.trim() || null,
+      headerRightTitle: matchForm.headerRightTitle.trim() || null,
+      headerRightSub: matchForm.headerRightSub.trim() || null,
+      posterVenue: matchForm.posterVenue.trim() || null,
+      seoTitle: matchForm.seoTitle.trim() || null,
+      seoDescription: matchForm.seoDescription.trim() || null,
+      sectors: matchForm.sectors.map((s) => ({
+        id: s.id.trim() || normalizeSlug(s.label),
+        label: s.label.trim(),
+        shortLabel: s.shortLabel.trim() || s.label.trim(),
+        x: Number(s.x),
+        y: Number(s.y),
+        zoom: Number(s.zoom)
+      }))
+    }
+
+    if (editingMatchId.value) {
+      await $fetch(`/api/admin/matches/${editingMatchId.value}`, {
+        method: 'PUT',
+        body
+      })
+      notify('Jogo atualizado com sucesso.')
+    } else {
+      await $fetch('/api/admin/matches', {
+        method: 'POST',
+        body
+      })
+      notify('Novo jogo cadastrado e publicado!')
+    }
+
+    showMatchForm.value = false
+    await loadOverview()
+  } catch (err: unknown) {
+    const e = err as { data?: { statusMessage?: string }; statusMessage?: string }
+    notify(e?.data?.statusMessage || e?.statusMessage || 'Erro ao salvar jogo.')
+  } finally {
+    isSavingMatch.value = false
+  }
+}
+
+async function setFeaturedMatch(id: string): Promise<void> {
+  try {
+    await $fetch(`/api/admin/matches/${id}`, {
+      method: 'PUT',
+      body: { isFeatured: true, isPublished: true }
+    })
+    await loadOverview()
+    notify('Jogo definido como capa principal (/).')
+  } catch {
+    notify('Erro ao definir jogo principal.')
+  }
+}
+
+async function removeMatch(id: string): Promise<void> {
+  if (deletingMatchId.value) return
+  deletingMatchId.value = id
+  try {
+    await $fetch(`/api/admin/matches/${id}`, { method: 'DELETE' })
+    await loadOverview()
+    notify('Jogo removido do catálogo.')
+  } catch (err: unknown) {
+    const e = err as { data?: { statusMessage?: string }; statusMessage?: string }
+    notify(e?.data?.statusMessage || e?.statusMessage || 'Erro ao remover jogo.')
+  } finally {
+    deletingMatchId.value = null
+  }
+}
+
+// ---- Blocked Words & Dictionary ----
 function addBlockedWordsFromInput(): void {
   const incoming = newWordInput.value
     .split(/[,;\n]+/)
@@ -146,18 +473,26 @@ async function saveBlockedWords(): Promise<void> {
   }
 }
 
-async function saveSiteTexts(): Promise<void> {
+async function saveDictionary(): Promise<void> {
   if (isSavingConfig.value) return
   isSavingConfig.value = true
   try {
-    const res = await $fetch<{ texts: SiteTextsConfig }>('/api/admin/config', {
+    const { sponsor1, sponsor2, ...scalars } = dictionaryForm
+    const res = await $fetch<{ dictionary: PlatformDictionary }>('/api/admin/config', {
       method: 'PUT',
-      body: { texts: { ...textsForm } }
+      body: {
+        dictionary: {
+          ...scalars,
+          sponsor1: { ...sponsor1 },
+          sponsor2: { ...sponsor2 }
+        }
+      }
     })
-    Object.assign(textsForm, res.texts)
-    notify('Textos do site atualizados com sucesso.')
-  } catch {
-    notify('Erro ao salvar textos do site.')
+    applyDictionaryToForm(res.dictionary)
+    notify('Dicionário global atualizado com sucesso.')
+  } catch (err: unknown) {
+    const e = err as { data?: { statusMessage?: string }; statusMessage?: string }
+    notify(e?.data?.statusMessage || e?.statusMessage || 'Erro ao salvar dicionário global.')
   } finally {
     isSavingConfig.value = false
   }
@@ -178,14 +513,13 @@ onMounted(async () => {
 
 <template>
   <div class="h-[100dvh] w-screen overflow-y-auto bg-[#050505] font-ui text-[#F8F9FA]">
-    <!-- Top bar -->
     <header class="sticky top-0 z-30 border-b border-white/10 bg-black/80 backdrop-blur-xl">
       <div class="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
         <div class="flex items-center gap-3">
           <span class="h-2.5 w-2.5 rounded-full bg-[#009FE3] shadow-[0_0_10px_rgba(0,159,227,0.9)]" />
           <div>
             <p class="font-mono text-[10px] uppercase tracking-widest text-[#009FE3]">
-              MEGAFOTO DALEVUELTA
+              {{ dictionaryForm.adminBrand }}
             </p>
             <h1 class="font-condensed text-2xl font-extrabold uppercase leading-none text-white">
               PAINEL ADMIN
@@ -212,7 +546,6 @@ onMounted(async () => {
       </div>
     </header>
 
-    <!-- Toast -->
     <div
       v-if="statusToast"
       class="fixed bottom-5 right-5 z-50 rounded-xl border border-[#009FE3]/40 bg-black/90 px-4 py-3 font-mono text-xs uppercase tracking-wider text-[#009FE3] shadow-2xl backdrop-blur-xl"
@@ -266,21 +599,26 @@ onMounted(async () => {
 
       <!-- Dashboard -->
       <div v-else class="space-y-6">
-        <!-- Métricas reais -->
-        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
-            <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">VISITORS (REAL)</p>
+            <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">VISITAS GLOBAIS</p>
             <p class="mt-1 font-condensed text-3xl font-extrabold tabular-nums text-white">
-              {{ visitors.toLocaleString('pt-BR') }}
+              {{ globalStats.globalVisitors.toLocaleString('pt-BR') }}
             </p>
           </div>
           <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
-            <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">ACTIVE TAGS</p>
+            <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">TAGS GLOBAIS</p>
             <p class="mt-1 font-condensed text-3xl font-extrabold tabular-nums text-[#009FE3]">
-              {{ totalTags.toLocaleString('pt-BR') }}
+              {{ globalStats.globalTags.toLocaleString('pt-BR') }}
             </p>
           </div>
-          <div class="col-span-2 rounded-xl border border-white/10 bg-white/[0.04] p-4 sm:col-span-1">
+          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
+            <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">JOGOS / FOTOS</p>
+            <p class="mt-1 font-condensed text-3xl font-extrabold tabular-nums text-white">
+              {{ globalStats.totalMatches }}
+            </p>
+          </div>
+          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
             <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">
               PALAVRAS BLOQUEADAS
             </p>
@@ -302,7 +640,31 @@ onMounted(async () => {
             "
             @click="activeTab = 'tags'"
           >
-            MARCAÇÕES ({{ totalTags }})
+            MARCAÇÕES ({{ globalStats.globalTags }})
+          </button>
+          <button
+            type="button"
+            class="rounded-lg px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
+            :class="
+              activeTab === 'matches'
+                ? 'bg-[#009FE3] font-semibold text-black'
+                : 'border border-white/15 bg-white/5 text-white/75 hover:text-white'
+            "
+            @click="activeTab = 'matches'"
+          >
+            JOGOS / FOTOS ({{ matchesList.length }})
+          </button>
+          <button
+            type="button"
+            class="rounded-lg px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
+            :class="
+              activeTab === 'dictionary'
+                ? 'bg-[#009FE3] font-semibold text-black'
+                : 'border border-white/15 bg-white/5 text-white/75 hover:text-white'
+            "
+            @click="activeTab = 'dictionary'"
+          >
+            DICIONÁRIO GLOBAL
           </button>
           <button
             type="button"
@@ -316,29 +678,29 @@ onMounted(async () => {
           >
             PALAVRAS BLOQUEADAS ({{ blockedWords.length }})
           </button>
-          <button
-            type="button"
-            class="rounded-lg px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
-            :class="
-              activeTab === 'texts'
-                ? 'bg-[#009FE3] font-semibold text-black'
-                : 'border border-white/15 bg-white/5 text-white/75 hover:text-white'
-            "
-            @click="activeTab = 'texts'"
-          >
-            TEXTOS DO SITE
-          </button>
         </div>
 
-        <!-- Aba 1: Moderação de Marcações -->
+        <!-- Aba 1: Moderação de Marcações (Busca + Filtro por Jogo + Editar + Excluir) -->
         <section v-if="activeTab === 'tags'" class="space-y-4">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <input
-              v-model="searchQuery"
-              type="search"
-              placeholder="Buscar por nome, setor ou recado..."
-              class="w-full rounded-xl border border-white/15 bg-black/50 px-4 py-2.5 text-sm text-white placeholder-white/35 focus:border-[#009FE3] focus:outline-none sm:max-w-md"
-            />
+            <div class="flex flex-1 flex-col gap-2 sm:flex-row">
+              <input
+                v-model="searchQuery"
+                type="search"
+                placeholder="Buscar por nome, jogo, setor, recado ou ID..."
+                class="w-full rounded-xl border border-white/15 bg-black/50 px-4 py-2.5 text-sm text-white placeholder-white/35 focus:border-[#009FE3] focus:outline-none sm:max-w-md"
+              />
+              <select
+                v-model="filterMatchId"
+                class="rounded-xl border border-white/15 bg-[#141518] px-3.5 py-2.5 font-mono text-xs uppercase text-white focus:border-[#009FE3] focus:outline-none"
+                @change="loadOverview"
+              >
+                <option value="">TODOS OS JOGOS</option>
+                <option v-for="m in matchSummaries" :key="m.id" :value="m.id">
+                  {{ m.title }} (/{{ m.slug }})
+                </option>
+              </select>
+            </div>
             <button
               type="button"
               class="rounded-lg border border-white/15 bg-white/5 px-3.5 py-2 font-mono text-[11px] uppercase tracking-wider text-white/80 hover:border-[#009FE3] hover:text-white"
@@ -359,9 +721,46 @@ onMounted(async () => {
             <div
               v-for="tag in filteredTags"
               :key="tag.id"
-              class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
+              class="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between"
             >
-              <div class="min-w-0 flex-1">
+              <div v-if="editingTagId === tag.id" class="flex-1 space-y-2">
+                <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    v-model="tagEditForm.name"
+                    type="text"
+                    class="rounded-lg border border-white/20 bg-black/60 px-3 py-1.5 text-sm uppercase text-white focus:border-[#009FE3] focus:outline-none"
+                  />
+                  <input
+                    v-model="tagEditForm.sector"
+                    type="text"
+                    class="rounded-lg border border-white/20 bg-black/60 px-3 py-1.5 text-sm uppercase text-[#009FE3] focus:border-[#009FE3] focus:outline-none"
+                  />
+                </div>
+                <textarea
+                  v-model="tagEditForm.comment"
+                  rows="2"
+                  class="w-full rounded-lg border border-white/20 bg-black/60 px-3 py-1.5 text-sm text-white focus:border-[#009FE3] focus:outline-none"
+                />
+                <div class="flex gap-2">
+                  <button
+                    type="button"
+                    :disabled="savingTagId === tag.id"
+                    class="rounded-lg bg-[#009FE3] px-4 py-1.5 font-mono text-[11px] font-bold uppercase text-black hover:bg-white"
+                    @click="saveAdminTagEdit(tag.id)"
+                  >
+                    {{ savingTagId === tag.id ? 'SALVANDO...' : 'SALVAR' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-lg border border-white/15 bg-white/5 px-4 py-1.5 font-mono text-[11px] uppercase text-white/75"
+                    @click="cancelEditTag"
+                  >
+                    CANCELAR
+                  </button>
+                </div>
+              </div>
+
+              <div v-else class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="font-condensed text-xl font-extrabold uppercase text-white">
                     {{ tag.name }}
@@ -369,21 +768,39 @@ onMounted(async () => {
                   <span class="rounded bg-[#009FE3]/15 px-2 py-0.5 font-mono text-[10px] uppercase text-[#009FE3]">
                     {{ tag.sector }}
                   </span>
+                  <NuxtLink
+                    v-if="tag.match_title"
+                    :to="tag.match_slug ? `/${tag.match_slug}` : '/'"
+                    class="rounded border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[10px] uppercase text-white/80 hover:border-[#009FE3] hover:text-white"
+                  >
+                    {{ tag.match_title }} ({{ tag.match_slug }}) ↗
+                  </NuxtLink>
                 </div>
                 <p class="mt-1 text-sm italic text-white/75">“{{ tag.comment }}”</p>
                 <p class="mt-1 font-mono text-[10px] uppercase text-white/40">
-                  XY ({{ tag.x.toFixed(3) }}, {{ tag.y.toFixed(3) }}) • {{ new Date(tag.created_at).toLocaleString('pt-BR') }}
+                  ID {{ tag.id.slice(0, 8) }} • XY ({{ tag.x.toFixed(3) }}, {{ tag.y.toFixed(3) }}) •
+                  {{ new Date(tag.created_at).toLocaleString('pt-BR') }}
                 </p>
               </div>
 
-              <button
-                type="button"
-                :disabled="deletingId === tag.id"
-                class="shrink-0 rounded-lg border border-red-400/30 bg-red-500/10 px-4 py-2 font-mono text-[11px] uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500 hover:text-white disabled:opacity-50"
-                @click="deleteTag(tag.id)"
-              >
-                {{ deletingId === tag.id ? 'EXCLUINDO...' : 'EXCLUIR' }}
-              </button>
+              <div class="flex shrink-0 gap-2">
+                <button
+                  v-if="editingTagId !== tag.id"
+                  type="button"
+                  class="rounded-lg border border-white/15 bg-white/5 px-3.5 py-2 font-mono text-[11px] uppercase tracking-wider text-white/80 hover:border-[#009FE3] hover:text-white"
+                  @click="startEditTag(tag)"
+                >
+                  EDITAR
+                </button>
+                <button
+                  type="button"
+                  :disabled="deletingTagId === tag.id"
+                  class="rounded-lg border border-red-400/30 bg-red-500/10 px-4 py-2 font-mono text-[11px] uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500 hover:text-white disabled:opacity-50"
+                  @click="deleteTag(tag.id)"
+                >
+                  {{ deletingTagId === tag.id ? 'EXCLUINDO...' : 'EXCLUIR' }}
+                </button>
+              </div>
             </div>
 
             <p
@@ -395,7 +812,487 @@ onMounted(async () => {
           </div>
         </section>
 
-        <!-- Aba 2: Palavras Bloqueadas -->
+        <!-- Aba 2: Jogos / Fotos Gigapixel (R2 + Dimensões + SEO + Textos por Jogo) -->
+        <section v-else-if="activeTab === 'matches'" class="space-y-5">
+          <div class="flex items-center justify-between">
+            <div>
+              <h2 class="font-condensed text-2xl font-extrabold uppercase text-white">
+                CATÁLOGO DE JOGOS E FOTOS
+              </h2>
+              <p class="text-sm text-white/60">
+                Cada foto armazena sua URL R2, dimensões exatas, rota SEO <code>/[match]</code> e
+                textos próprios no banco.
+              </p>
+            </div>
+            <button
+              type="button"
+              class="rounded-xl bg-[#009FE3] px-4 py-2.5 font-mono text-xs font-bold uppercase text-black hover:bg-white"
+              @click="resetMatchFormForNew"
+            >
+              + NOVO JOGO / FOTO
+            </button>
+          </div>
+
+          <!-- Lista de jogos -->
+          <div class="space-y-3">
+            <article
+              v-for="m in matchesList"
+              :key="m.id"
+              class="flex flex-col gap-3 rounded-2xl border border-white/10 bg-white/[0.03] p-4 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-condensed text-2xl font-extrabold uppercase text-white">
+                    {{ m.title }}
+                  </span>
+                  <span
+                    v-if="m.isFeatured"
+                    class="rounded bg-[#F5C542]/20 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-[#F5C542]"
+                  >
+                    CAPA PRINCIPAL (/)
+                  </span>
+                  <span
+                    class="rounded px-2 py-0.5 font-mono text-[10px] uppercase"
+                    :class="
+                      m.isPublished
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-white/10 text-white/55'
+                    "
+                  >
+                    {{ m.isPublished ? 'PUBLICADO' : 'RASCUNHO' }}
+                  </span>
+                </div>
+                <p class="font-mono text-xs text-[#009FE3]">
+                  {{ m.homeTeam }} {{ m.homeScore }} × {{ m.awayScore }} {{ m.awayTeam }} [{{ m.matchMinute }}] •
+                  {{ m.venue }} • /{{ m.slug }}
+                </p>
+                <p class="truncate font-mono text-[10px] text-white/50">
+                  TILES: {{ m.tilesBaseUrl }} • {{ m.imageWidth }}×{{ m.imageHeight }}px (tile {{ m.tileSize }}px) •
+                  {{ m.visitors }} VISITAS •
+                  {{ matchSummaries.find((s) => s.id === m.id)?.matchTags ?? 0 }} TAGS
+                </p>
+              </div>
+
+              <div class="flex flex-wrap gap-2">
+                <NuxtLink
+                  :to="m.isFeatured ? '/' : `/${m.slug}`"
+                  class="rounded-lg border border-white/15 bg-white/5 px-3 py-2 font-mono text-[10px] uppercase text-white/80 hover:border-[#009FE3] hover:text-white"
+                >
+                  ABRIR ↗
+                </NuxtLink>
+                <button
+                  v-if="!m.isFeatured"
+                  type="button"
+                  class="rounded-lg border border-[#F5C542]/35 bg-[#F5C542]/10 px-3 py-2 font-mono text-[10px] uppercase text-[#F5C542] hover:bg-[#F5C542] hover:text-black"
+                  @click="setFeaturedMatch(m.id)"
+                >
+                  DEFINIR PRINCIPAL
+                </button>
+                <button
+                  type="button"
+                  class="rounded-lg border border-white/15 bg-white/5 px-3 py-2 font-mono text-[10px] uppercase text-white/80 hover:border-[#009FE3] hover:text-white"
+                  @click="openEditMatch(m)"
+                >
+                  EDITAR
+                </button>
+                <button
+                  type="button"
+                  :disabled="deletingMatchId === m.id"
+                  class="rounded-lg border border-red-400/30 bg-red-500/10 px-3 py-2 font-mono text-[10px] uppercase text-red-300 hover:bg-red-500 hover:text-white disabled:opacity-50"
+                  @click="removeMatch(m.id)"
+                >
+                  EXCLUIR
+                </button>
+              </div>
+            </article>
+          </div>
+
+          <!-- Formulário Criar / Editar Jogo -->
+          <form
+            v-if="showMatchForm"
+            class="space-y-4 rounded-2xl border border-[#009FE3]/40 bg-white/[0.04] p-5"
+            @submit.prevent="saveMatch"
+          >
+            <div class="flex items-center justify-between border-b border-white/10 pb-3">
+              <h3 class="font-condensed text-2xl font-extrabold uppercase text-white">
+                {{ editingMatchId ? 'EDITAR JOGO' : 'CADASTRAR NOVO JOGO' }}
+              </h3>
+              <button
+                type="button"
+                class="font-mono text-xs uppercase text-white/60 hover:text-white"
+                @click="showMatchForm = false"
+              >
+                FECHAR [×]
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <label class="block">
+                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Título do Jogo</span>
+                <input v-model="matchForm.title" type="text" required placeholder="GRÊMIO × INTERNACIONAL" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" @input="onMatchTitleInput" />
+              </label>
+
+              <label class="block">
+                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Slug da URL (/[match])</span>
+                <input v-model="matchForm.slug" type="text" required placeholder="gre-nal-445" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-[#009FE3] focus:border-[#009FE3] focus:outline-none" @input="slugManuallyEdited = true" />
+              </label>
+
+              <label class="block sm:col-span-2">
+                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">URL Base dos Tiles (Cloudflare R2 ou /tiles)</span>
+                <input v-model="matchForm.tilesBaseUrl" type="text" required placeholder="https://tiles.seudominio.com/gre-nal-445" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white focus:border-[#009FE3] focus:outline-none" />
+              </label>
+
+              <label class="block sm:col-span-2">
+                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">URL de Preview / OpenGraph (Opcional)</span>
+                <input v-model="matchForm.previewImageUrl" type="text" placeholder="https://..." class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white focus:border-[#009FE3] focus:outline-none" />
+              </label>
+
+              <div class="grid grid-cols-3 gap-2 sm:col-span-2">
+                <label class="block">
+                  <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Largura (px)</span>
+                  <input v-model.number="matchForm.imageWidth" type="number" min="256" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white" />
+                </label>
+                <label class="block">
+                  <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Altura (px)</span>
+                  <input v-model.number="matchForm.imageHeight" type="number" min="256" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white" />
+                </label>
+                <label class="block">
+                  <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Tile Size (px)</span>
+                  <input v-model.number="matchForm.tileSize" type="number" min="64" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white" />
+                </label>
+              </div>
+
+              <div class="grid grid-cols-2 gap-2">
+                <label class="block">
+                  <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Time Casa</span>
+                  <input v-model="matchForm.homeTeam" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+                </label>
+                <label class="block">
+                  <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Placar Casa</span>
+                  <input v-model="matchForm.homeScore" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+                </label>
+              </div>
+
+              <div class="grid grid-cols-2 gap-2">
+                <label class="block">
+                  <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Time Visitante</span>
+                  <input v-model="matchForm.awayTeam" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+                </label>
+                <label class="block">
+                  <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Placar Visitante</span>
+                  <input v-model="matchForm.awayScore" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+                </label>
+              </div>
+
+              <label class="block">
+                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Minuto / Status Placar</span>
+                <input v-model="matchForm.matchMinute" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </label>
+
+              <label class="block">
+                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Estádio (Venue)</span>
+                <input v-model="matchForm.venue" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </label>
+
+              <label class="block">
+                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Competição / Subtítulo</span>
+                <input v-model="matchForm.competition" type="text" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </label>
+
+              <label class="block">
+                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Data do Jogo</span>
+                <input v-model="matchForm.matchDate" type="datetime-local" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </label>
+
+              <label class="block">
+                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Splash (Override opcional)</span>
+                <input v-model="matchForm.splashTitle" type="text" placeholder="Herdar do dicionário" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </label>
+
+              <label class="block">
+                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Título SEO (Opcional)</span>
+                <input v-model="matchForm.seoTitle" type="text" placeholder="Gerado automaticamente se vazio" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </label>
+
+              <label class="block sm:col-span-2">
+                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Descrição SEO (Opcional)</span>
+                <input v-model="matchForm.seoDescription" type="text" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </label>
+            </div>
+
+            <div class="flex flex-wrap gap-6 pt-1 font-mono text-xs uppercase">
+              <label class="flex items-center gap-2">
+                <input v-model="matchForm.isPublished" type="checkbox" class="accent-[#009FE3]" />
+                Publicado
+              </label>
+              <label class="flex items-center gap-2">
+                <input v-model="matchForm.isFeatured" type="checkbox" class="accent-[#009FE3]" />
+                Capa Principal (/)
+              </label>
+              <label class="flex items-center gap-2">
+                <input v-model="matchForm.wrapHorizontal" type="checkbox" class="accent-[#009FE3]" />
+                Loop Horizontal Cilíndrico
+              </label>
+            </div>
+
+            <!-- Editor de Setores da Foto -->
+            <div class="space-y-2 border-t border-white/10 pt-3">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[10px] uppercase tracking-wider text-[#009FE3]">
+                  SETORES NAVEGÁVEIS DESTA FOTO
+                </span>
+                <button
+                  type="button"
+                  class="rounded border border-white/15 bg-white/5 px-2.5 py-1 font-mono text-[10px] uppercase text-white hover:border-[#009FE3]"
+                  @click="addSectorRow"
+                >
+                  + SETOR
+                </button>
+              </div>
+              <div
+                v-for="(sec, idx) in matchForm.sectors"
+                :key="idx"
+                class="grid grid-cols-2 gap-2 sm:grid-cols-6"
+              >
+                <input v-model="sec.label" type="text" placeholder="Nome completo" class="rounded border border-white/15 bg-black/50 px-2 py-1 text-xs text-white sm:col-span-2" />
+                <input v-model="sec.shortLabel" type="text" placeholder="Curto" class="rounded border border-white/15 bg-black/50 px-2 py-1 text-xs text-white" />
+                <input v-model.number="sec.x" type="number" step="0.01" min="0" max="1" placeholder="X" class="rounded border border-white/15 bg-black/50 px-2 py-1 font-mono text-xs text-white" />
+                <input v-model.number="sec.y" type="number" step="0.01" min="0" max="2" placeholder="Y" class="rounded border border-white/15 bg-black/50 px-2 py-1 font-mono text-xs text-white" />
+                <div class="flex gap-1">
+                  <input v-model.number="sec.zoom" type="number" step="0.1" min="0.5" max="20" placeholder="Zoom" class="w-full rounded border border-white/15 bg-black/50 px-2 py-1 font-mono text-xs text-white" />
+                  <button
+                    type="button"
+                    class="rounded border border-red-400/30 px-2 text-xs text-red-300 hover:bg-red-500 hover:text-white"
+                    @click="removeSectorRow(idx)"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex gap-3 pt-2">
+              <button
+                type="submit"
+                :disabled="isSavingMatch"
+                class="rounded-xl bg-[#009FE3] px-6 py-3 font-condensed text-lg font-bold uppercase text-black hover:bg-white disabled:opacity-50"
+              >
+                {{ isSavingMatch ? 'SALVANDO...' : 'SALVAR JOGO NO BANCO' }}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Aba 3: Dicionário Genérico da Plataforma -->
+        <section
+          v-else-if="activeTab === 'dictionary'"
+          class="space-y-5 rounded-2xl border border-white/10 bg-white/[0.03] p-5"
+        >
+          <div>
+            <h2 class="font-condensed text-2xl font-extrabold uppercase text-white">
+              DICIONÁRIO GENÉRICO DA PLATAFORMA
+            </h2>
+            <p class="mt-1 text-sm text-white/60">
+              Textos globais padrão aplicados em toda a plataforma (podem ser sobrescritos por jogo
+              na aba Jogos / Fotos).
+            </p>
+          </div>
+
+          <form class="grid grid-cols-1 gap-4 sm:grid-cols-2" @submit.prevent="saveDictionary">
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Título Global do Site</span>
+              <input v-model="dictionaryForm.siteTitle" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Marca do Admin</span>
+              <input v-model="dictionaryForm.adminBrand" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+            <label class="block sm:col-span-2">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Descrição SEO Padrão</span>
+              <input v-model="dictionaryForm.siteDescription" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Splash Padrão</span>
+              <input v-model="dictionaryForm.splashTitle" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Badge Live HUD</span>
+              <input v-model="dictionaryForm.liveBadge" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Header Esquerda — Marca</span>
+              <input v-model="dictionaryForm.headerBrand" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Header Direita — Subtítulo Padrão</span>
+              <input v-model="dictionaryForm.headerRightSub" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+
+            <!-- Patrocinadores (Header Esquerda + Poster Snapshot) -->
+            <div class="space-y-3 rounded-xl border border-white/10 bg-black/35 p-4 sm:col-span-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 class="font-mono text-xs font-semibold uppercase tracking-wider text-[#009FE3]">
+                    PATROCINADORES DO HEADER E POSTER SNAPSHOT
+                  </h3>
+                  <p class="text-xs text-white/55">
+                    Exibidos ao lado da marca no topo e na barra publicitária do pôster PNG gerado.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  :disabled="isLoadingLogos"
+                  class="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-white/80 hover:border-[#009FE3] hover:text-white disabled:opacity-50"
+                  @click="loadPublicLogos"
+                >
+                  {{ isLoadingLogos ? 'ATUALIZANDO...' : '↻ ATUALIZAR LOGOS DE PUBLIC/' }}
+                </button>
+              </div>
+
+              <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div
+                  v-for="item in sponsorSlots"
+                  :key="item.key"
+                  class="space-y-3 rounded-xl border border-white/10 bg-white/[0.03] p-4"
+                >
+                  <p class="font-mono text-[11px] font-semibold uppercase tracking-wider text-white">
+                    {{ item.label }}
+                  </p>
+
+                  <label class="block">
+                    <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">
+                      Texto (Opcional)
+                    </span>
+                    <input
+                      v-model="item.slot.text"
+                      type="text"
+                      maxlength="60"
+                      placeholder="Ex.: OFERECIMENTO..."
+                      class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white placeholder-white/30 focus:border-[#009FE3] focus:outline-none"
+                    />
+                  </label>
+
+                  <label class="block">
+                    <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">
+                      Link de Destino (Opcional)
+                    </span>
+                    <input
+                      v-model="item.slot.link"
+                      type="text"
+                      maxlength="500"
+                      placeholder="https://patrocinador.com.br"
+                      class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-xs text-white placeholder-white/30 focus:border-[#009FE3] focus:outline-none"
+                    />
+                  </label>
+
+                  <label class="block">
+                    <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">
+                      Escolher Logo em public/ ({{ publicLogos.length }} disponíveis)
+                    </span>
+                    <select
+                      :value="publicLogos.some((l) => l.url === item.slot.image) ? item.slot.image : ''"
+                      class="w-full rounded-lg border border-white/15 bg-[#141518] px-3 py-2 font-mono text-xs text-white focus:border-[#009FE3] focus:outline-none"
+                      @change="
+                        item.slot.image =
+                          ($event.target as HTMLSelectElement).value || item.slot.image
+                      "
+                    >
+                      <option value="">
+                        {{
+                          publicLogos.length
+                            ? '-- Selecione um arquivo de public/ --'
+                            : '-- Nenhuma imagem encontrada em public/ --'
+                        }}
+                      </option>
+                      <option v-for="logo in publicLogos" :key="logo.url" :value="logo.url">
+                        {{ logo.label }} ({{ logo.url }})
+                      </option>
+                    </select>
+                  </label>
+
+                  <label class="block">
+                    <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">
+                      URL da Logo (ou caminho /...)
+                    </span>
+                    <div class="flex gap-2">
+                      <input
+                        v-model="item.slot.image"
+                        type="text"
+                        maxlength="500"
+                        placeholder="/ducker-logo.png ou https://..."
+                        class="flex-1 rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-xs text-white placeholder-white/30 focus:border-[#009FE3] focus:outline-none"
+                      />
+                      <button
+                        v-if="item.slot.image"
+                        type="button"
+                        class="rounded-lg border border-white/15 bg-white/5 px-2.5 py-2 font-mono text-[10px] uppercase text-white/70 hover:border-red-400/50 hover:text-red-300"
+                        @click="item.slot.image = ''"
+                      >
+                        LIMPAR
+                      </button>
+                    </div>
+                  </label>
+
+                  <div
+                    v-if="item.slot.image || item.slot.text"
+                    class="flex items-center gap-2 rounded-lg border border-white/10 bg-black/75 px-3 py-2"
+                  >
+                    <span class="font-mono text-[9px] uppercase text-white/40">PREVIEW:</span>
+                    <img
+                      v-if="item.slot.image"
+                      :src="item.slot.image"
+                      :alt="item.slot.text || item.label"
+                      class="h-6 w-auto max-w-[140px] object-contain"
+                    />
+                    <span v-if="item.slot.text" class="truncate font-mono text-[11px] text-white/80">
+                      {{ item.slot.text }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Marca do Pôster</span>
+              <input v-model="dictionaryForm.posterBrand" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Rótulo Visitas do Jogo</span>
+              <input v-model="dictionaryForm.matchVisitorsLabel" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Rótulo Visitas Globais</span>
+              <input v-model="dictionaryForm.globalVisitorsLabel" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Rótulo Tags do Jogo</span>
+              <input v-model="dictionaryForm.matchTagsLabel" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Rótulo Tags Globais</span>
+              <input v-model="dictionaryForm.globalTagsLabel" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Botão Nova Marcação</span>
+              <input v-model="dictionaryForm.newTagSubmit" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Botão Compartilhar</span>
+              <input v-model="dictionaryForm.shareButtonLabel" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </label>
+
+            <div class="pt-2 sm:col-span-2">
+              <button
+                type="submit"
+                :disabled="isSavingConfig"
+                class="rounded-xl bg-[#009FE3] px-6 py-3 font-condensed text-lg font-bold uppercase tracking-wide text-black transition-colors hover:bg-white disabled:opacity-50"
+              >
+                {{ isSavingConfig ? 'SALVANDO...' : 'SALVAR DICIONÁRIO GLOBAL' }}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Aba 4: Palavras Bloqueadas -->
         <section
           v-else-if="activeTab === 'words'"
           class="space-y-5 rounded-2xl border border-white/10 bg-white/[0.03] p-5"
@@ -405,8 +1302,8 @@ onMounted(async () => {
               FILTRO DE PALAVRAS BLOQUEADAS
             </h2>
             <p class="mt-1 text-sm text-white/60">
-              Qualquer marcação ou edição que contenha uma dessas palavras no nome ou recado será
-              automaticamente bloqueada.
+              Qualquer marcação ou edição com variações/l33t destas palavras é bloqueada antes de
+              persistir no banco.
             </p>
           </div>
 
@@ -414,7 +1311,7 @@ onMounted(async () => {
             <input
               v-model="newWordInput"
               type="text"
-              placeholder="Digite uma ou mais palavras separadas por vírgula..."
+              placeholder="Digite palavras separadas por vírgula..."
               class="flex-1 rounded-xl border border-white/15 bg-black/50 px-4 py-2.5 text-sm text-white placeholder-white/35 focus:border-[#009FE3] focus:outline-none"
             />
             <button
@@ -456,96 +1353,6 @@ onMounted(async () => {
               {{ isSavingConfig ? 'SALVANDO...' : 'SALVAR PALAVRAS BLOQUEADAS' }}
             </button>
           </div>
-        </section>
-
-        <!-- Aba 3: Textos do Site -->
-        <section
-          v-else-if="activeTab === 'texts'"
-          class="space-y-5 rounded-2xl border border-white/10 bg-white/[0.03] p-5"
-        >
-          <div>
-            <h2 class="font-condensed text-2xl font-extrabold uppercase text-white">
-              TEXTOS E PLACAR DO SITE
-            </h2>
-            <p class="mt-1 text-sm text-white/60">
-              As alterações refletem imediatamente no splash, barra superior, placar e pôster
-              compartilhável.
-            </p>
-          </div>
-
-          <form class="grid grid-cols-1 gap-4 sm:grid-cols-2" @submit.prevent="saveSiteTexts">
-            <label class="block">
-              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Splash (Palavra Colossal)</span>
-              <input v-model="textsForm.splashTitle" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-            </label>
-
-            <label class="block">
-              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Minuto do Jogo</span>
-              <input v-model="textsForm.matchMinute" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-            </label>
-
-            <label class="block">
-              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Header Esquerda — Marca</span>
-              <input v-model="textsForm.headerBrand" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-            </label>
-
-            <label class="block">
-              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Header Esquerda — Subtítulo</span>
-              <input v-model="textsForm.headerSub" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-            </label>
-
-            <label class="block">
-              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Header Direita — Título</span>
-              <input v-model="textsForm.headerRightTitle" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-            </label>
-
-            <label class="block">
-              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Header Direita — Subtítulo</span>
-              <input v-model="textsForm.headerRightSub" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-            </label>
-
-            <div class="grid grid-cols-2 gap-3">
-              <label class="block">
-                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Time Casa</span>
-                <input v-model="textsForm.homeTeam" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-              </label>
-              <label class="block">
-                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Placar Casa</span>
-                <input v-model="textsForm.homeScore" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-              </label>
-            </div>
-
-            <div class="grid grid-cols-2 gap-3">
-              <label class="block">
-                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Time Visitante</span>
-                <input v-model="textsForm.awayTeam" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-              </label>
-              <label class="block">
-                <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Placar Visitante</span>
-                <input v-model="textsForm.awayScore" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-              </label>
-            </div>
-
-            <label class="block">
-              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Rodapé Pôster — Esquerda</span>
-              <input v-model="textsForm.posterBrand" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-            </label>
-
-            <label class="block">
-              <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Rodapé Pôster — Direita</span>
-              <input v-model="textsForm.posterVenue" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-            </label>
-
-            <div class="pt-2 sm:col-span-2">
-              <button
-                type="submit"
-                :disabled="isSavingConfig"
-                class="rounded-xl bg-[#009FE3] px-6 py-3 font-condensed text-lg font-bold uppercase tracking-wide text-black transition-colors hover:bg-white disabled:opacity-50"
-              >
-                {{ isSavingConfig ? 'SALVANDO...' : 'SALVAR TEXTOS' }}
-              </button>
-            </div>
-          </form>
         </section>
       </div>
     </main>

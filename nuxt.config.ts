@@ -1,66 +1,7 @@
-import { openSync, readSync, closeSync, existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { scanPublicLogos } from './shared/scanPublicLogos'
 
-function readJpegDimensions(filePath: string): { width: number; height: number } | null {
-  if (!existsSync(filePath)) return null
-  const fd = openSync(filePath, 'r')
-  try {
-    const header = Buffer.alloc(65536)
-    const bytesRead = readSync(fd, header, 0, header.length, 0)
-    if (bytesRead < 4 || header[0] !== 0xff || header[1] !== 0xd8) return null
-
-    let offset = 2
-    while (offset + 8 < bytesRead) {
-      if (header[offset] !== 0xff) {
-        offset += 1
-        continue
-      }
-      const marker = header[offset + 1] ?? 0
-      if (marker === 0xd8 || marker === 0xd9 || marker === 0x00) {
-        offset += 2
-        continue
-      }
-      const segmentLen = header.readUInt16BE(offset + 2)
-      const isSof =
-        (marker >= 0xc0 && marker <= 0xc3) ||
-        (marker >= 0xc5 && marker <= 0xc7) ||
-        (marker >= 0xc9 && marker <= 0xcb) ||
-        (marker >= 0xcd && marker <= 0xcf)
-      if (isSof && offset + 8 < bytesRead) {
-        const height = header.readUInt16BE(offset + 5)
-        const width = header.readUInt16BE(offset + 7)
-        if (width > 0 && height > 0) return { width, height }
-      }
-      if (segmentLen < 2) break
-      offset += 2 + segmentLen
-    }
-    return null
-  } catch {
-    return null
-  } finally {
-    closeSync(fd)
-  }
-}
-
-const PANORAMA_CANDIDATES = ['arena.jpg', 'sala.jpg']
-const panoramaFile =
-  PANORAMA_CANDIDATES.find((file) => existsSync(resolve(process.cwd(), 'public', file))) ??
-  'arena.jpg'
-
-function readTilesMeta(): { width: number; height: number } | null {
-  const metaPath = resolve(process.cwd(), 'photos', 'tiles', 'meta.json')
-  if (!existsSync(metaPath)) return null
-  try {
-    const meta = JSON.parse(readFileSync(metaPath, 'utf8'))
-    return meta.width > 0 && meta.height > 0 ? { width: meta.width, height: meta.height } : null
-  } catch {
-    return null
-  }
-}
-
-// photos/tiles/meta.json (gerado por scripts/generate_tiles.py) tem prioridade sobre public/arena.jpg.
-const detectedPanorama =
-  readTilesMeta() ?? readJpegDimensions(resolve(process.cwd(), 'public', panoramaFile))
+const buildTimePublicLogos = scanPublicLogos([resolve(process.cwd(), 'public')])
 
 export default defineNuxtConfig({
   compatibilityDate: '2025-03-01',
@@ -85,18 +26,25 @@ export default defineNuxtConfig({
 
   runtimeConfig: {
     databaseUrl: process.env.DATABASE_URL || '',
-    adminPassword: process.env.ADMIN_PASSWORD || process.env.NUXT_ADMIN_PASSWORD,
+    adminPassword: process.env.ADMIN_PASSWORD || process.env.NUXT_ADMIN_PASSWORD || '',
+    publicLogos: buildTimePublicLogos,
     public: {
-      megafoto: {
-        imageWidth: Number(
-          process.env.NUXT_PUBLIC_MEGAFOTO_IMAGE_WIDTH || detectedPanorama?.width || 16384
-        ),
-        imageHeight: Number(
-          process.env.NUXT_PUBLIC_MEGAFOTO_IMAGE_HEIGHT || detectedPanorama?.height || 6256
-        ),
-        tileSize: 256,
-        tilesBaseUrl: process.env.NUXT_PUBLIC_MEGAFOTO_TILES_BASE_URL || '/tiles',
-        panoramaPreviewUrl: `/${panoramaFile}`
+      siteUrl: process.env.NUXT_PUBLIC_SITE_URL || ''
+    }
+  },
+
+  routeRules: {
+    '/**': {
+      headers: {
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'SAMEORIGIN',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+        'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+      }
+    },
+    '/api/admin/**': {
+      headers: {
+        'Cache-Control': 'no-store'
       }
     }
   },
@@ -106,7 +54,7 @@ export default defineNuxtConfig({
       htmlAttrs: {
         lang: 'pt-BR'
       },
-      title: 'GRÊMIO 360°',
+      title: 'MEGAFOTO',
       link: [
         { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
         { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' },
@@ -125,11 +73,6 @@ export default defineNuxtConfig({
         {
           name: 'theme-color',
           content: '#050505'
-        },
-        {
-          name: 'description',
-          content:
-            'Visualizador gigapixel interativo da torcida do Grêmio. Encontre-se na arquibancada, marque sua presença e gere seu pôster compartilhável.'
         }
       ]
     }

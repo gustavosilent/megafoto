@@ -1,20 +1,19 @@
-import { readonly } from 'vue'
-import type { FanTag, PendingTagPoint, SiteTextsConfig } from '~/types/megafoto'
-
-const DEFAULT_TEXTS: SiteTextsConfig = {
-  splashTitle: 'GRÊMIO',
-  headerBrand: 'DALEVUELTA',
-  headerSub: '360° MEGAFOTOPRO',
-  headerRightTitle: 'ARENA DO GRÊMIO',
-  headerRightSub: 'DUCKER',
-  homeTeam: 'GRE',
-  homeScore: '3',
-  awayTeam: 'MIR',
-  awayScore: '0',
-  matchMinute: "84'",
-  posterBrand: 'MEGAFOTO // DALEVUELTA // DUCKER',
-  posterVenue: 'ARENA DO GRÊMIO'
-}
+import { computed, readonly } from 'vue'
+import {
+  DEFAULT_MATCH_SECTORS,
+  DEFAULT_PLATFORM_DICTIONARY,
+  resolveMatchTexts
+} from '~/shared/defaults'
+import type {
+  FanTag,
+  MatchConfig,
+  MatchPayloadResponse,
+  MatchSummary,
+  PendingTagPoint,
+  PlatformDictionary,
+  PlatformStats,
+  ResolvedMatchTexts
+} from '~/types/megafoto'
 
 export interface GigapixelViewerBridge {
   getCanvas: () => HTMLCanvasElement | null
@@ -38,9 +37,20 @@ export function getGigapixelBridge(): GigapixelViewerBridge | null {
 }
 
 export function useMegafotoState() {
+  const activeMatch = useState<MatchConfig | null>('megafoto-active-match', () => null)
+  const matchesList = useState<MatchSummary[]>('megafoto-matches-list', () => [])
+  const dictionary = useState<PlatformDictionary>('megafoto-dictionary', () => ({
+    ...DEFAULT_PLATFORM_DICTIONARY,
+    sponsor1: { ...DEFAULT_PLATFORM_DICTIONARY.sponsor1 },
+    sponsor2: { ...DEFAULT_PLATFORM_DICTIONARY.sponsor2 }
+  }))
+  const stats = useState<PlatformStats>('megafoto-stats', () => ({
+    matchVisitors: 0,
+    globalVisitors: 0,
+    matchTags: 0,
+    globalTags: 0
+  }))
   const tags = useState<FanTag[]>('megafoto-tags', () => [])
-  const activeTagsCount = useState<number>('megafoto-active-tags-count', () => 0)
-  const visitorsCount = useState<number>('megafoto-visitors-count', () => 0)
   const activeTag = useState<FanTag | null>('megafoto-active-tag', () => null)
   const pendingPoint = useState<PendingTagPoint | null>('megafoto-pending-point', () => null)
   const posterTag = useState<FanTag | null>('megafoto-poster-tag', () => null)
@@ -48,12 +58,40 @@ export function useMegafotoState() {
   const currentZoom = useState<number>('megafoto-current-zoom', () => 1)
   const viewCenter = useState<{ x: number; y: number }>('megafoto-view-center', () => ({
     x: 0.5,
-    y: 0.19
+    y: 0.25
   }))
-  const siteTexts = useState<SiteTextsConfig>('megafoto-site-texts', () => ({ ...DEFAULT_TEXTS }))
   const noticeMessage = useState<string | null>('megafoto-notice', () => null)
 
   let noticeTimer: ReturnType<typeof setTimeout> | null = null
+
+  const resolvedTexts = computed<ResolvedMatchTexts>(() => {
+    if (activeMatch.value) {
+      return resolveMatchTexts(dictionary.value, activeMatch.value)
+    }
+    return {
+      ...DEFAULT_PLATFORM_DICTIONARY,
+      ...dictionary.value,
+      sponsor1: { ...DEFAULT_PLATFORM_DICTIONARY.sponsor1, ...dictionary.value.sponsor1 },
+      sponsor2: { ...DEFAULT_PLATFORM_DICTIONARY.sponsor2, ...dictionary.value.sponsor2 },
+      headerRightTitle: dictionary.value.headerBrand,
+      homeTeam: '',
+      homeScore: '0',
+      awayTeam: '',
+      awayScore: '0',
+      matchMinute: '',
+      venue: '',
+      competition: '',
+      posterVenue: dictionary.value.headerBrand,
+      seoTitle: dictionary.value.siteTitle,
+      seoDescription: dictionary.value.siteDescription
+    }
+  })
+
+  const matchSectors = computed(() =>
+    activeMatch.value?.sectors?.length ? activeMatch.value.sectors : DEFAULT_MATCH_SECTORS
+  )
+
+  const matchSectorLabels = computed(() => matchSectors.value.map((s) => s.label))
 
   function showNotice(msg: string): void {
     noticeMessage.value = msg
@@ -65,22 +103,52 @@ export function useMegafotoState() {
     }
   }
 
-  function setSiteTexts(texts: Partial<SiteTextsConfig>): void {
-    siteTexts.value = { ...siteTexts.value, ...texts }
+  function applyMatchPayload(payload: MatchPayloadResponse): void {
+    const prevMatchId = activeMatch.value?.id
+    activeMatch.value = payload.match
+    dictionary.value = {
+      ...DEFAULT_PLATFORM_DICTIONARY,
+      ...payload.dictionary,
+      sponsor1: { ...DEFAULT_PLATFORM_DICTIONARY.sponsor1, ...payload.dictionary.sponsor1 },
+      sponsor2: { ...DEFAULT_PLATFORM_DICTIONARY.sponsor2, ...payload.dictionary.sponsor2 }
+    }
+    stats.value = { ...payload.stats }
+    matchesList.value = [...payload.matches]
+    if (prevMatchId !== payload.match.id) {
+      tags.value = []
+      activeTag.value = null
+      pendingPoint.value = null
+      posterTag.value = null
+    }
+  }
+
+  function setStats(next: PlatformStats): void {
+    stats.value = {
+      matchVisitors: Math.max(0, Math.trunc(next.matchVisitors)),
+      globalVisitors: Math.max(0, Math.trunc(next.globalVisitors)),
+      matchTags: Math.max(0, Math.trunc(next.matchTags)),
+      globalTags: Math.max(0, Math.trunc(next.globalTags))
+    }
   }
 
   function setViewCenter(x: number, y: number): void {
     viewCenter.value = { x, y }
   }
 
-  function setTags(list: FanTag[], exactTotal?: number): void {
+  function setTags(list: FanTag[], nextStats?: PlatformStats): void {
     tags.value = [...list]
-    activeTagsCount.value = typeof exactTotal === 'number' ? exactTotal : list.length
+    if (nextStats) {
+      setStats(nextStats)
+    }
   }
 
   function prependTag(tag: FanTag): void {
     tags.value = [tag, ...tags.value]
-    activeTagsCount.value += 1
+    stats.value = {
+      ...stats.value,
+      matchTags: stats.value.matchTags + 1,
+      globalTags: stats.value.globalTags + 1
+    }
   }
 
   function updateTag(updated: FanTag): void {
@@ -97,21 +165,17 @@ export function useMegafotoState() {
     const existed = tags.value.some((item) => item.id === id)
     if (!existed) return
     tags.value = tags.value.filter((item) => item.id !== id)
-    activeTagsCount.value = Math.max(0, activeTagsCount.value - 1)
+    stats.value = {
+      ...stats.value,
+      matchTags: Math.max(0, stats.value.matchTags - 1),
+      globalTags: Math.max(0, stats.value.globalTags - 1)
+    }
     if (activeTag.value?.id === id) {
       activeTag.value = null
     }
     if (posterTag.value?.id === id) {
       posterTag.value = null
     }
-  }
-
-  function setActiveTagsCount(count: number): void {
-    activeTagsCount.value = Math.max(0, Math.trunc(count))
-  }
-
-  function setVisitorsCount(count: number): void {
-    visitorsCount.value = Math.max(0, Math.trunc(count))
   }
 
   function setActiveTag(tag: FanTag | null): void {
@@ -141,26 +205,29 @@ export function useMegafotoState() {
   }
 
   return {
+    activeMatch: readonly(activeMatch),
+    matchesList: readonly(matchesList),
+    dictionary: readonly(dictionary),
+    resolvedTexts,
+    matchSectors,
+    matchSectorLabels,
+    stats: readonly(stats),
     tags: readonly(tags),
-    activeTagsCount: readonly(activeTagsCount),
-    visitorsCount: readonly(visitorsCount),
     activeTag: readonly(activeTag),
     pendingPoint: readonly(pendingPoint),
     posterTag: readonly(posterTag),
     isSplashDone: readonly(isSplashDone),
     currentZoom: readonly(currentZoom),
     viewCenter: readonly(viewCenter),
-    siteTexts: readonly(siteTexts),
     noticeMessage: readonly(noticeMessage),
+    applyMatchPayload,
+    setStats,
     setViewCenter,
-    setSiteTexts,
     showNotice,
     setTags,
     prependTag,
     updateTag,
     removeTag,
-    setActiveTagsCount,
-    setVisitorsCount,
     setActiveTag,
     setPendingPoint,
     setPosterTag,

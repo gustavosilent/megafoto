@@ -1,7 +1,7 @@
 import { getSiteConfig } from '../utils/siteConfigStore'
-import type { SiteTextsConfig } from '~/types/megafoto'
+import type { PlatformDictionary } from '~/types/megafoto'
 
-export default defineEventHandler((): { texts: SiteTextsConfig } => {
-  const { texts } = getSiteConfig()
-  return { texts }
+export default defineEventHandler(async (): Promise<{ dictionary: PlatformDictionary }> => {
+  const { dictionary } = await getSiteConfig()
+  return { dictionary }
 })

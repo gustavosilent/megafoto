@@ -1,24 +1,10 @@
 import { z } from 'zod'
 import { requireAdmin } from '../../utils/adminAuth'
 import { updateSiteConfig } from '../../utils/siteConfigStore'
+import { dictionaryPatchSchema } from '../../utils/validators'
 
 const adminConfigSchema = z.object({
-  texts: z
-    .object({
-      splashTitle: z.string().trim().min(1).max(40).optional(),
-      headerBrand: z.string().trim().min(1).max(40).optional(),
-      headerSub: z.string().trim().min(1).max(60).optional(),
-      headerRightTitle: z.string().trim().min(1).max(40).optional(),
-      headerRightSub: z.string().trim().min(1).max(40).optional(),
-      homeTeam: z.string().trim().min(1).max(10).optional(),
-      homeScore: z.string().trim().min(1).max(4).optional(),
-      awayTeam: z.string().trim().min(1).max(10).optional(),
-      awayScore: z.string().trim().min(1).max(4).optional(),
-      matchMinute: z.string().trim().min(1).max(10).optional(),
-      posterBrand: z.string().trim().min(1).max(60).optional(),
-      posterVenue: z.string().trim().min(1).max(60).optional()
-    })
-    .optional(),
+  dictionary: dictionaryPatchSchema.optional(),
   blockedWords: z.array(z.string().trim().max(60)).max(500).optional()
 })
 
@@ -35,10 +21,8 @@ export default defineEventHandler(async (event) => {
     })
   }
 
-  const updated = updateSiteConfig({
-    texts: parsed.data.texts,
+  return await updateSiteConfig({
+    dictionary: parsed.data.dictionary,
     blockedWords: parsed.data.blockedWords
   })
-
-  return updated
 })
