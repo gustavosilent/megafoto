@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useGigapixel } from '~/composables/useGigapixel'
 import { useMegafotoState } from '~/composables/useMegafotoState'
 import type { FanTag } from '~/types/megafoto'
@@ -15,7 +15,12 @@ const {
   focusTag
 } = useGigapixel(viewerContainerRef)
 
-const { activeTag, pendingPoint, setActiveTag, setPosterTag } = useMegafotoState()
+const { activeTag, currentZoom, isVignetteEnabled, pendingPoint, setActiveTag, setPosterTag } =
+  useMegafotoState()
+
+const vignetteOpacity = computed(() =>
+  isVignetteEnabled.value ? Math.max(0.72, Math.min(1, 1 - (currentZoom.value - 1.5) * 0.05)) : 0
+)
 
 function syncViewportSize(): void {
   if (!import.meta.client) return
@@ -59,6 +64,17 @@ function handleGeneratePoster(tag: FanTag): void {
   <div class="relative h-full w-full overflow-hidden bg-[#050505]">
     <!-- OpenSeadragon Gigapixel Canvas -->
     <div ref="viewerContainerRef" class="relative z-0 h-full w-full cursor-grab active:cursor-grabbing" />
+
+    <!-- Vinheta / Spotlight sutil para focar o olhar no centro -->
+    <div
+      aria-hidden="true"
+      class="pointer-events-none absolute inset-0 z-10 transition-opacity duration-300"
+      :style="{
+        opacity: vignetteOpacity,
+        background:
+          'radial-gradient(ellipse 68% 66% at 50% 50%, rgba(5, 5, 5, 0) 46%, rgba(5, 5, 5, 0.22) 68%, rgba(5, 5, 5, 0.48) 86%, rgba(5, 5, 5, 0.68) 100%), linear-gradient(to bottom, rgba(5, 5, 5, 0.28) 0%, rgba(5, 5, 5, 0) 15%, rgba(5, 5, 5, 0) 85%, rgba(5, 5, 5, 0.34) 100%)'
+      }"
+    />
 
     <!-- Marcadores dos Torcedores sobre a Arquibancada -->
     <div class="pointer-events-none absolute inset-0 z-20 overflow-hidden">

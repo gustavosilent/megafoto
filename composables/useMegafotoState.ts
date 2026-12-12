@@ -56,6 +56,7 @@ export function useMegafotoState() {
   const posterTag = useState<FanTag | null>('megafoto-poster-tag', () => null)
   const isSplashDone = useState<boolean>('megafoto-splash-done', () => false)
   const currentZoom = useState<number>('megafoto-current-zoom', () => 1)
+  const isVignetteEnabled = useState<boolean>('megafoto-vignette-enabled', () => true)
   const viewCenter = useState<{ x: number; y: number }>('megafoto-view-center', () => ({
     x: 0.5,
     y: 0.25
@@ -204,6 +205,10 @@ export function useMegafotoState() {
     currentZoom.value = zoom
   }
 
+  function toggleVignette(): void {
+    isVignetteEnabled.value = !isVignetteEnabled.value
+  }
+
   return {
     activeMatch: readonly(activeMatch),
     matchesList: readonly(matchesList),
@@ -218,6 +223,7 @@ export function useMegafotoState() {
     posterTag: readonly(posterTag),
     isSplashDone: readonly(isSplashDone),
     currentZoom: readonly(currentZoom),
+    isVignetteEnabled: readonly(isVignetteEnabled),
     viewCenter: readonly(viewCenter),
     noticeMessage: readonly(noticeMessage),
     applyMatchPayload,
@@ -232,6 +238,7 @@ export function useMegafotoState() {
     setPendingPoint,
     setPosterTag,
     setSplashDone,
-    setCurrentZoom
+    setCurrentZoom,
+    toggleVignette
   }
 }

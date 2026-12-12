@@ -25,6 +25,7 @@ const {
   pendingPoint,
   posterTag,
   isSplashDone,
+  isVignetteEnabled,
   noticeMessage,
   applyMatchPayload,
   setTags,
@@ -32,7 +33,8 @@ const {
   setActiveTag,
   setPendingPoint,
   setPosterTag,
-  setSplashDone
+  setSplashDone,
+  toggleVignette
 } = useMegafotoState()
 
 const { $gsap } = useNuxtApp()
@@ -426,12 +428,41 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <p class="hidden whitespace-nowrap md:block">
-        <span class="text-white">{{ resolvedTexts.headerRightTitle }}</span>
-        <span v-if="resolvedTexts.headerRightSub" class="text-white/45">
-          • {{ resolvedTexts.headerRightSub }}
-        </span>
-      </p>
+      <div class="flex shrink-0 items-center gap-2.5">
+        <p class="hidden whitespace-nowrap md:block">
+          <span class="text-white">{{ resolvedTexts.headerRightTitle }}</span>
+          <span v-if="resolvedTexts.headerRightSub" class="text-white/45">
+            • {{ resolvedTexts.headerRightSub }}
+          </span>
+        </p>
+
+        <button
+          type="button"
+          :aria-pressed="isVignetteEnabled"
+          aria-label="Alternar efeito vinheta"
+          title="Alternar foco / vinheta"
+          class="inline-flex h-5 items-center gap-1 rounded border px-1.5 font-mono text-[9px] uppercase tracking-wider transition-colors"
+          :class="
+            isVignetteEnabled
+              ? 'border-[#009FE3]/60 bg-[#009FE3]/15 text-[#009FE3] hover:bg-[#009FE3]/25'
+              : 'border-white/15 bg-white/5 text-white/45 hover:border-white/30 hover:text-white/80'
+          "
+          @click="toggleVignette"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            class="h-3 w-3 shrink-0"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            aria-hidden="true"
+          >
+            <circle cx="8" cy="8" r="5.5" />
+            <circle cx="8" cy="8" r="2" fill="currentColor" stroke="none" />
+          </svg>
+          <span class="hidden sm:inline">FOCO</span>
+        </button>
+      </div>
     </header>
 
     <!-- Fase 2 — Placar ancorado -->
