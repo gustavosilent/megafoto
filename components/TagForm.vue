@@ -2,6 +2,7 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useAnalytics } from '~/composables/useAnalytics'
 import { useMegafotoState } from '~/composables/useMegafotoState'
+import { inferSectorForPoint } from '~/shared/growth'
 import type { CreateTagApiResponse } from '~/types/megafoto'
 
 const props = defineProps<{
@@ -13,12 +14,14 @@ const props = defineProps<{
 
 const {
   activeMatch,
+  matchSectors,
   matchSectorLabels,
   resolvedTexts,
   pendingPoint,
   prependTag,
   setActiveTag,
-  setPendingPoint
+  setPendingPoint,
+  setJustCreatedTagId
 } = useMegafotoState()
 const { $gsap } = useNuxtApp()
 const { trackEvent } = useAnalytics()
@@ -66,6 +69,14 @@ watch(
   async (val) => {
     if (!val || !import.meta.client) return
     errorMsg.value = null
+    const inferred = inferSectorForPoint(
+      val.x,
+      matchSectors.value,
+      activeMatch.value?.wrapHorizontal ?? true
+    )
+    if (inferred && matchSectorLabels.value.includes(inferred.label)) {
+      form.sector = inferred.label
+    }
     await nextTick()
     if (cardEl.value && $gsap) {
       const isMobile = window.innerWidth < 640
@@ -115,6 +126,7 @@ async function handleSubmit(): Promise<void> {
     form.name = ''
     form.comment = ''
     setPendingPoint(null)
+    setJustCreatedTagId(res.tag.id)
     setActiveTag(res.tag)
   } catch (err: unknown) {
     const apiErr = err as {
@@ -166,7 +178,7 @@ function cancelForm(): void {
         <button
           type="button"
           aria-label="Cancelar marcação"
-          class="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-full text-base text-white/50 transition-colors hover:bg-white/10 hover:text-white"
+          class="absolute right-2.5 top-2.5 flex h-9 w-9 items-center justify-center rounded-full text-lg text-white/60 transition-colors hover:bg-white/10 hover:text-white"
           @click="cancelForm"
         >
           ×
@@ -175,13 +187,16 @@ function cancelForm(): void {
         <p class="font-mono text-[10px] uppercase tracking-widest text-white/55">
           {{ resolvedTexts.newTagEyebrow }}
         </p>
-        <h3 class="mt-0.5 pr-6 font-condensed text-[28px] font-extrabold uppercase leading-[0.95] tracking-tight text-[#F8F9FA] sm:mt-1 sm:text-[34px]">
+        <h3 class="mt-0.5 pr-8 font-condensed text-[28px] font-extrabold uppercase leading-[0.98] tracking-normal text-[#F8F9FA] sm:mt-1 sm:text-[34px]">
           {{ resolvedTexts.newTagTitle }}
         </h3>
 
         <div class="mt-3 space-y-2.5 sm:mt-4 sm:space-y-3">
           <label class="block">
-            <span class="mb-1 block font-mono text-[10px] uppercase tracking-wider text-white/55">Nome</span>
+            <span class="mb-1 flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-white/55">
+              <span>Nome *</span>
+              <span class="tabular-nums text-white/35">{{ form.name.length }}/80</span>
+            </span>
             <input
               v-model="form.name"
               type="text"
@@ -193,7 +208,7 @@ function cancelForm(): void {
           </label>
 
           <label class="block">
-            <span class="mb-1 block font-mono text-[10px] uppercase tracking-wider text-white/55">Setor</span>
+            <span class="mb-1 block font-mono text-[10px] uppercase tracking-wider text-white/55">Setor *</span>
             <select
               v-model="form.sector"
               class="w-full rounded-lg border border-white/15 bg-[#141518] px-3 py-1.5 font-condensed text-sm font-bold uppercase tracking-wide text-[#009FE3] focus:border-[#009FE3] focus:outline-none sm:py-2 sm:text-base"
@@ -203,7 +218,10 @@ function cancelForm(): void {
           </label>
 
           <label class="block">
-            <span class="mb-1 block font-mono text-[10px] uppercase tracking-wider text-white/55">Recado</span>
+            <span class="mb-1 flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-white/55">
+              <span>Recado *</span>
+              <span class="tabular-nums text-white/35">{{ form.comment.length }}/240</span>
+            </span>
             <textarea
               v-model="form.comment"
               rows="2"
@@ -224,7 +242,7 @@ function cancelForm(): void {
         >
           {{ isSubmitting ? 'SALVANDO...' : resolvedTexts.newTagSubmit }}
           <svg v-if="!isSubmitting" class="h-4 w-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M4 12L12 4M12 4H5.5M12 4V10.5" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
+            <path d="M3 8.5L6.5 12L13 4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </button>
       </form>

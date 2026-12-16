@@ -214,12 +214,21 @@ export interface DeleteTagApiResponse {
   source: 'database' | 'local'
 }
 
+export interface SubscriberEntry {
+  contact: string
+  channel: 'email' | 'whatsapp'
+  matchSlug: string
+  source: string
+  createdAt: string
+}
+
 export interface AdminOverviewResponse {
   dictionary: PlatformDictionary
   blockedWords: string[]
   matches: MatchConfig[]
   matchSummaries: MatchSummary[]
   tags: FanTag[]
+  subscribers: SubscriberEntry[]
   stats: {
     globalVisitors: number
     globalTags: number

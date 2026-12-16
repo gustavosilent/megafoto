@@ -8,10 +8,11 @@ import type {
   MatchSector,
   MatchSummary,
   PlatformDictionary,
-  PublicLogoItem
+  PublicLogoItem,
+  SubscriberEntry
 } from '~/types/megafoto'
 
-type AdminTab = 'tags' | 'matches' | 'dictionary' | 'words'
+type AdminTab = 'tags' | 'matches' | 'subscribers' | 'dictionary' | 'words'
 
 const authenticated = ref(false)
 const checkingSession = ref(true)
@@ -40,6 +41,10 @@ const tagEditForm = reactive({
 const tagsList = ref<FanTag[]>([])
 const matchesList = ref<MatchConfig[]>([])
 const matchSummaries = ref<MatchSummary[]>([])
+const subscribersList = ref<SubscriberEntry[]>([])
+const subscriberSearch = ref('')
+const subscriberChannelFilter = ref<'all' | 'email' | 'whatsapp'>('all')
+const deletingSubscriber = ref<string | null>(null)
 const globalStats = ref({ globalVisitors: 0, globalTags: 0, totalMatches: 0 })
 const blockedWords = ref<string[]>([])
 const newWordInput = ref('')
@@ -175,6 +180,7 @@ async function loadOverview(): Promise<void> {
     tagsList.value = res.tags
     matchesList.value = res.matches
     matchSummaries.value = res.matchSummaries
+    subscribersList.value = Array.isArray(res.subscribers) ? res.subscribers : []
     globalStats.value = res.stats
     blockedWords.value = [...res.blockedWords]
     applyDictionaryToForm(res.dictionary)
@@ -208,6 +214,90 @@ async function handleLogout(): Promise<void> {
   authenticated.value = false
   tagsList.value = []
   matchesList.value = []
+  subscribersList.value = []
+}
+
+// ---- Inscritos / Leads (Filtro, Exportar CSV, Copiar, Remover) ----
+const filteredSubscribers = computed(() => {
+  const q = subscriberSearch.value.trim().toLowerCase()
+  return subscribersList.value.filter((item) => {
+    if (subscriberChannelFilter.value !== 'all' && item.channel !== subscriberChannelFilter.value) {
+      return false
+    }
+    if (!q) return true
+    return (
+      item.contact.toLowerCase().includes(q) ||
+      item.matchSlug.toLowerCase().includes(q) ||
+      item.source.toLowerCase().includes(q)
+    )
+  })
+})
+
+const emailSubscribersCount = computed(
+  () => subscribersList.value.filter((s) => s.channel === 'email').length
+)
+const whatsappSubscribersCount = computed(
+  () => subscribersList.value.filter((s) => s.channel === 'whatsapp').length
+)
+
+function exportSubscribersCsv(): void {
+  if (!import.meta.client || !filteredSubscribers.value.length) return
+  const escapeCsv = (val: string) => `"${String(val).replace(/"/g, '""')}"`
+  const header = ['contato', 'canal', 'jogo', 'origem', 'data_cadastro'].join(',')
+  const rows = filteredSubscribers.value.map((s) =>
+    [s.contact, s.channel, s.matchSlug, s.source, s.createdAt].map(escapeCsv).join(',')
+  )
+  const csv = `\uFEFF${[header, ...rows].join('\n')}`
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `megafoto-inscritos-${new Date().toISOString().slice(0, 10)}.csv`
+  link.click()
+  URL.revokeObjectURL(url)
+  notify(`CSV exportado (${filteredSubscribers.value.length} inscritos).`)
+}
+
+async function copyFilteredSubscribers(): Promise<void> {
+  if (!import.meta.client || !filteredSubscribers.value.length) return
+  try {
+    const text = filteredSubscribers.value.map((s) => s.contact).join('\n')
+    await navigator.clipboard.writeText(text)
+    notify(`${filteredSubscribers.value.length} contatos copiados para a área de transferência.`)
+  } catch {
+    notify('Não foi possível copiar os contatos.')
+  }
+}
+
+async function deleteSubscriber(contact: string): Promise<void> {
+  if (deletingSubscriber.value) return
+  deletingSubscriber.value = contact
+  try {
+    await $fetch('/api/admin/subscribers/delete', {
+      method: 'POST',
+      body: { contact }
+    })
+    subscribersList.value = subscribersList.value.filter((s) => s.contact !== contact)
+    notify('Inscrito removido.')
+  } catch {
+    notify('Não foi possível remover o inscrito.')
+  } finally {
+    deletingSubscriber.value = null
+  }
+}
+
+function formatSubscriberDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit'
+    })
+  } catch {
+    return iso
+  }
 }
 
 // ---- Tag Moderation (Search, Filter, Inline Edit, Delete) ----
@@ -599,7 +689,7 @@ onMounted(async () => {
 
       <!-- Dashboard -->
       <div v-else class="space-y-6">
-        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
           <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
             <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">VISITAS GLOBAIS</p>
             <p class="mt-1 font-condensed text-3xl font-extrabold tabular-nums text-white">
@@ -610,6 +700,12 @@ onMounted(async () => {
             <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">TAGS GLOBAIS</p>
             <p class="mt-1 font-condensed text-3xl font-extrabold tabular-nums text-[#009FE3]">
               {{ globalStats.globalTags.toLocaleString('pt-BR') }}
+            </p>
+          </div>
+          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
+            <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">INSCRITOS</p>
+            <p class="mt-1 font-condensed text-3xl font-extrabold tabular-nums text-emerald-400">
+              {{ subscribersList.length.toLocaleString('pt-BR') }}
             </p>
           </div>
           <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
@@ -653,6 +749,18 @@ onMounted(async () => {
             @click="activeTab = 'matches'"
           >
             JOGOS / FOTOS ({{ matchesList.length }})
+          </button>
+          <button
+            type="button"
+            class="rounded-lg px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
+            :class="
+              activeTab === 'subscribers'
+                ? 'bg-[#009FE3] font-semibold text-black'
+                : 'border border-white/15 bg-white/5 text-white/75 hover:text-white'
+            "
+            @click="activeTab = 'subscribers'"
+          >
+            INSCRITOS ({{ subscribersList.length }})
           </button>
           <button
             type="button"
@@ -1290,6 +1398,145 @@ onMounted(async () => {
               </button>
             </div>
           </form>
+        </section>
+
+        <!-- Aba 3.5: Inscritos / Leads -->
+        <section
+          v-else-if="activeTab === 'subscribers'"
+          class="space-y-5 rounded-2xl border border-white/10 bg-white/[0.03] p-5"
+        >
+          <div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div>
+              <h2 class="font-condensed text-2xl font-extrabold uppercase text-white">
+                INSCRITOS PARA PRÓXIMAS MEGAFOTOS
+              </h2>
+              <p class="mt-1 text-sm text-white/60">
+                E-mails ({{ emailSubscribersCount }}) e WhatsApps ({{ whatsappSubscribersCount }})
+                capturados no modal de compartilhamento.
+              </p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button
+                type="button"
+                :disabled="!filteredSubscribers.length"
+                class="rounded-xl border border-white/15 bg-white/5 px-4 py-2 font-mono text-xs uppercase tracking-wider text-white/85 transition-colors hover:border-[#009FE3] hover:text-white disabled:opacity-40"
+                @click="copyFilteredSubscribers"
+              >
+                COPIAR LISTA
+              </button>
+              <button
+                type="button"
+                :disabled="!filteredSubscribers.length"
+                class="rounded-xl bg-[#009FE3] px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-black transition-colors hover:bg-white disabled:opacity-40"
+                @click="exportSubscribersCsv"
+              >
+                EXPORTAR CSV ({{ filteredSubscribers.length }})
+              </button>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <input
+              v-model="subscriberSearch"
+              type="search"
+              placeholder="Buscar por e-mail, WhatsApp ou slug do jogo..."
+              class="flex-1 rounded-xl border border-white/15 bg-black/50 px-4 py-2.5 text-sm text-white placeholder-white/35 focus:border-[#009FE3] focus:outline-none"
+            />
+            <div class="flex gap-1.5 font-mono text-[10px] uppercase tracking-wider">
+              <button
+                type="button"
+                class="rounded-lg border px-3 py-2 transition-colors"
+                :class="
+                  subscriberChannelFilter === 'all'
+                    ? 'border-[#009FE3] bg-[#009FE3] font-bold text-black'
+                    : 'border-white/15 bg-white/5 text-white/70 hover:text-white'
+                "
+                @click="subscriberChannelFilter = 'all'"
+              >
+                TODOS ({{ subscribersList.length }})
+              </button>
+              <button
+                type="button"
+                class="rounded-lg border px-3 py-2 transition-colors"
+                :class="
+                  subscriberChannelFilter === 'email'
+                    ? 'border-[#009FE3] bg-[#009FE3] font-bold text-black'
+                    : 'border-white/15 bg-white/5 text-white/70 hover:text-white'
+                "
+                @click="subscriberChannelFilter = 'email'"
+              >
+                E-MAIL ({{ emailSubscribersCount }})
+              </button>
+              <button
+                type="button"
+                class="rounded-lg border px-3 py-2 transition-colors"
+                :class="
+                  subscriberChannelFilter === 'whatsapp'
+                    ? 'border-[#009FE3] bg-[#009FE3] font-bold text-black'
+                    : 'border-white/15 bg-white/5 text-white/70 hover:text-white'
+                "
+                @click="subscriberChannelFilter = 'whatsapp'"
+              >
+                WHATSAPP ({{ whatsappSubscribersCount }})
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="!filteredSubscribers.length"
+            class="rounded-xl border border-white/10 bg-black/40 py-10 text-center font-mono text-xs uppercase tracking-wider text-white/45"
+          >
+            Nenhum inscrito encontrado.
+          </div>
+
+          <div v-else class="overflow-x-auto rounded-xl border border-white/10">
+            <table class="w-full text-left text-sm">
+              <thead class="border-b border-white/10 bg-black/60 font-mono text-[10px] uppercase tracking-wider text-white/55">
+                <tr>
+                  <th class="px-4 py-3">Contato</th>
+                  <th class="px-4 py-3">Canal</th>
+                  <th class="px-4 py-3">Jogo</th>
+                  <th class="px-4 py-3">Cadastro</th>
+                  <th class="px-4 py-3 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-white/10 bg-black/30">
+                <tr
+                  v-for="sub in filteredSubscribers"
+                  :key="sub.contact"
+                  class="transition-colors hover:bg-white/[0.03]"
+                >
+                  <td class="px-4 py-3 font-mono text-xs text-white">{{ sub.contact }}</td>
+                  <td class="px-4 py-3">
+                    <span
+                      class="rounded-full border px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider"
+                      :class="
+                        sub.channel === 'whatsapp'
+                          ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
+                          : 'border-[#009FE3]/40 bg-[#009FE3]/15 text-[#33C6FF]'
+                      "
+                    >
+                      {{ sub.channel === 'whatsapp' ? 'WHATSAPP' : 'E-MAIL' }}
+                    </span>
+                  </td>
+                  <td class="px-4 py-3 font-mono text-xs text-white/65">{{ sub.matchSlug }}</td>
+                  <td class="px-4 py-3 font-mono text-xs tabular-nums text-white/55">
+                    {{ formatSubscriberDate(sub.createdAt) }}
+                  </td>
+                  <td class="px-4 py-3 text-right">
+                    <button
+                      type="button"
+                      :disabled="deletingSubscriber === sub.contact"
+                      class="rounded-lg border border-red-400/25 bg-red-500/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500/25 hover:text-white disabled:opacity-50"
+                      @click="deleteSubscriber(sub.contact)"
+                    >
+                      {{ deletingSubscriber === sub.contact ? '...' : 'REMOVER' }}
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <!-- Aba 4: Palavras Bloqueadas -->

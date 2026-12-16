@@ -1,20 +1,65 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useAnalytics } from '~/composables/useAnalytics'
 import { getGigapixelBridge, useMegafotoState } from '~/composables/useMegafotoState'
+import { buildTagShareUrl, formatDisplayDomain } from '~/shared/growth'
+import { drawQrCodeOnCanvas } from '~/shared/qrCanvas'
 import type { FanTag, MatchConfig } from '~/types/megafoto'
 
 const { activeMatch, posterTag, resolvedTexts, setPosterTag } = useMegafotoState()
 const { $gsap } = useNuxtApp()
 const { trackEvent } = useAnalytics()
+const runtimeConfig = useRuntimeConfig()
+
+type PosterFormat = 'feed' | 'story'
 
 const modalEl = ref<HTMLElement | null>(null)
-const posterDataUrl = ref<string | null>(null)
+const activeFormat = ref<PosterFormat>('feed')
+const feedDataUrl = ref<string | null>(null)
+const storyDataUrl = ref<string | null>(null)
+const feedBlob = ref<Blob | null>(null)
+const storyBlob = ref<Blob | null>(null)
 const isGenerating = ref(false)
 const downloadedThisOpen = ref(false)
-const storyBlob = ref<Blob | null>(null)
 const canShareFiles = ref(false)
+const copiedLink = ref(false)
+const subscriberContact = ref('')
+const isSubscribing = ref(false)
+const subscriberStatus = ref<'idle' | 'saved' | 'error'>('idle')
+const subscriberMessage = ref('')
 let buildToken = 0
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+
+const activePreviewUrl = computed(() =>
+  activeFormat.value === 'story' ? (storyDataUrl.value ?? feedDataUrl.value) : feedDataUrl.value
+)
+const activeBlob = computed(() =>
+  activeFormat.value === 'story' ? storyBlob.value : feedBlob.value
+)
+
+const shareBaseUrl = computed(() => {
+  const configured = String(runtimeConfig.public.siteUrl || '').replace(/\/+$/, '')
+  if (configured) return configured
+  if (import.meta.client) return window.location.origin
+  return ''
+})
+
+const tagDeepLink = computed(() => {
+  if (!posterTag.value) return shareBaseUrl.value
+  return buildTagShareUrl(
+    shareBaseUrl.value || (import.meta.client ? window.location.origin : ''),
+    activeMatch.value?.slug,
+    activeMatch.value?.isFeatured,
+    posterTag.value.id
+  )
+})
+
+const shareCaption = computed(() => {
+  const tag = posterTag.value
+  const texts = resolvedTexts.value
+  if (!tag) return texts.posterBrand
+  return `Eu estava lá! ${texts.homeTeam} ${texts.homeScore} × ${texts.awayScore} ${texts.awayTeam} — encontre minha marcação (${tag.name}) na ${texts.posterBrand}: ${tagDeepLink.value}`
+})
 
 onMounted(() => {
   try {
@@ -23,6 +68,17 @@ onMounted(() => {
       typeof navigator.share === 'function' && Boolean(navigator.canShare?.({ files: [probe] }))
   } catch {
     canShareFiles.value = false
+  }
+  if (window.innerWidth < 640 || canShareFiles.value) {
+    activeFormat.value = 'story'
+  }
+  try {
+    if (localStorage.getItem('megafoto_subscribed') === '1') {
+      subscriberStatus.value = 'saved'
+      subscriberMessage.value = 'Você será avisado na próxima Megafoto!'
+    }
+  } catch {
+    // ignore storage errors
   }
 })
 
@@ -350,8 +406,6 @@ function drawBroadcastScoreboard(
   ctx.restore()
 }
 
-type PosterFormat = 'feed' | 'story'
-
 const POSTER_SIZE: Record<PosterFormat, { width: number; height: number; topShift: number; bottomShift: number }> = {
   feed: { width: 1080, height: 1350, topShift: 0, bottomShift: 0 },
   // 9:16 with room for Instagram Stories UI (profile header on top, reply bar at the bottom)
@@ -570,14 +624,18 @@ async function renderPoster(
     const contentW = width - padX * 2
     const footerLineY = (hasSponsors ? height - 164 : height - 106) - bottomShift
 
+    const qrBoxSize = 114
+    const qrGap = 28
+    const textMaxW = contentW - qrBoxSize - qrGap
+
     ctx.font = 'italic 400 34px "Inter", sans-serif'
-    const commentLines = layoutWrappedLines(ctx, `“${tag.comment}”`, contentW, 3)
+    const commentLines = layoutWrappedLines(ctx, `“${tag.comment}”`, textMaxW, 3)
     const commentLineH = 46
-    const commentBlockH = commentLines.length * commentLineH
+    const commentBlockH = Math.max(1, commentLines.length) * commentLineH
 
     ;(ctx as CanvasRenderingContext2D & { fontStretch?: string }).fontStretch = 'condensed'
     ctx.font = '800 84px "Archivo", sans-serif'
-    const nameLines = layoutWrappedLines(ctx, tag.name.toUpperCase(), contentW, 2)
+    const nameLines = layoutWrappedLines(ctx, tag.name.toUpperCase(), textMaxW, 2)
     const nameLineH = 82
     const nameBlockH = nameLines.length * nameLineH
 
@@ -612,6 +670,42 @@ async function renderPoster(
     })
     ctx.restore()
 
+    // Scannable deep-link QR badge on the right side above the footer line
+    const qrTargetUrl = buildTagShareUrl(
+      shareBaseUrl.value || window.location.origin,
+      match?.slug,
+      match?.isFeatured,
+      tag.id
+    )
+    const qrX = width - padX - qrBoxSize
+    const qrY = footerLineY - gapCommentToFooter - qrBoxSize - 18
+    ctx.save()
+    drawRoundedRectPath(ctx, qrX - 8, qrY - 8, qrBoxSize + 16, qrBoxSize + 34, 14)
+    ctx.fillStyle = 'rgba(10, 12, 16, 0.88)'
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)'
+    ctx.lineWidth = 1.5
+    ctx.stroke()
+
+    drawRoundedRectPath(ctx, qrX, qrY, qrBoxSize, qrBoxSize, 8)
+    ctx.clip()
+    const qrOk = drawQrCodeOnCanvas(ctx, qrTargetUrl, qrX, qrY, qrBoxSize, {
+      fg: '#050505',
+      bg: '#FFFFFF',
+      paddingModules: 2
+    })
+    ctx.restore()
+
+    if (qrOk) {
+      ctx.save()
+      ctx.font = '600 13px "IBM Plex Mono", monospace'
+      ctx.fillStyle = 'rgba(248, 249, 250, 0.72)'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'top'
+      ctx.fillText('VER NA FOTO', qrX + qrBoxSize / 2, qrY + qrBoxSize + 6)
+      ctx.restore()
+    }
+
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)'
     ctx.lineWidth = 1.5
     ctx.beginPath()
@@ -619,12 +713,16 @@ async function renderPoster(
     ctx.lineTo(width - padX, footerLineY)
     ctx.stroke()
 
+    const displayDomain = formatDisplayDomain(shareBaseUrl.value || window.location.origin)
     ctx.save()
     ctx.textBaseline = 'top'
     ctx.font = '600 20px "IBM Plex Mono", monospace'
     ctx.fillStyle = '#F8F9FA'
     ctx.textAlign = 'left'
-    ctx.fillText(texts.posterBrand.toUpperCase(), padX, footerLineY + (hasSponsors ? 18 : 24))
+    const footerBrandText = displayDomain
+      ? `${texts.posterBrand.toUpperCase()} • ${displayDomain}`
+      : texts.posterBrand.toUpperCase()
+    ctx.fillText(footerBrandText, padX, footerLineY + (hasSponsors ? 18 : 24))
 
     ctx.fillStyle = 'rgba(248, 249, 250, 0.55)'
     ctx.textAlign = 'right'
@@ -726,31 +824,53 @@ async function buildPoster(tag: FanTag): Promise<void> {
   const token = ++buildToken
   const startedAt = performance.now()
   isGenerating.value = true
-  posterDataUrl.value = null
+  feedDataUrl.value = null
+  storyDataUrl.value = null
+  feedBlob.value = null
   storyBlob.value = null
 
+  const firstFormat: PosterFormat = activeFormat.value
+  const secondFormat: PosterFormat = firstFormat === 'story' ? 'feed' : 'story'
+
   try {
-    const feed = await renderPoster(tag, 'feed')
-    if (token !== buildToken || !feed) return
-    posterDataUrl.value = feed.canvas.toDataURL('image/png')
+    const first = await renderPoster(tag, firstFormat)
+    if (token !== buildToken || !first) return
+    const dataUrl = first.canvas.toDataURL('image/png')
+    const blob = await canvasToBlob(first.canvas)
+    if (token !== buildToken) return
+    if (firstFormat === 'story') {
+      storyDataUrl.value = dataUrl
+      storyBlob.value = blob
+    } else {
+      feedDataUrl.value = dataUrl
+      feedBlob.value = blob
+    }
     trackEvent('poster_ready', {
       generation_ms: Math.round(performance.now() - startedAt),
-      has_sponsors: feed.sponsorCount > 0,
-      sponsor_count: feed.sponsorCount
+      format: firstFormat,
+      has_sponsors: first.sponsorCount > 0,
+      sponsor_count: first.sponsorCount
     })
   } finally {
     if (token === buildToken) isGenerating.value = false
   }
 
-  // Story (9:16) variant for native sharing; rendered after the preview, sequentially.
-  if (!canShareFiles.value) return
+  // Render the secondary format in the background so switching 4:5 <-> 9:16 is instant on all devices.
   try {
-    const story = await renderPoster(tag, 'story')
-    if (token !== buildToken || !story) return
-    const blob = await canvasToBlob(story.canvas)
-    if (token === buildToken) storyBlob.value = blob
+    const second = await renderPoster(tag, secondFormat)
+    if (token !== buildToken || !second) return
+    const dataUrl = second.canvas.toDataURL('image/png')
+    const blob = await canvasToBlob(second.canvas)
+    if (token !== buildToken) return
+    if (secondFormat === 'story') {
+      storyDataUrl.value = dataUrl
+      storyBlob.value = blob
+    } else {
+      feedDataUrl.value = dataUrl
+      feedBlob.value = blob
+    }
   } catch {
-    // Share stays disabled; download remains available.
+    // Primary format remains ready.
   }
 }
 
@@ -759,12 +879,16 @@ watch(
   async (tag) => {
     if (!tag) {
       buildToken++
-      posterDataUrl.value = null
+      feedDataUrl.value = null
+      storyDataUrl.value = null
+      feedBlob.value = null
       storyBlob.value = null
       downloadedThisOpen.value = false
+      copiedLink.value = false
       return
     }
     downloadedThisOpen.value = false
+    copiedLink.value = false
     await nextTick()
     if (modalEl.value && $gsap) {
       $gsap.fromTo(
@@ -777,39 +901,53 @@ watch(
   }
 )
 
+function selectFormat(format: PosterFormat): void {
+  if (activeFormat.value === format) return
+  activeFormat.value = format
+  trackEvent('poster_format_switch', { format })
+}
+
 function posterFileName(): string {
   const matchSlug = activeMatch.value?.slug || 'megafoto'
   const userSlug = (posterTag.value?.name ?? '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '')
-  return `${matchSlug}-${userSlug || 'torcedor'}.png`
+  const suffix = activeFormat.value === 'story' ? '-stories' : ''
+  return `${matchSlug}-${userSlug || 'torcedor'}${suffix}.png`
 }
 
 function downloadPoster(): void {
-  if (!posterDataUrl.value || !posterTag.value || !import.meta.client) return
+  const url = activePreviewUrl.value
+  if (!url || !posterTag.value || !import.meta.client) return
   downloadedThisOpen.value = true
   trackEvent('poster_download', {
+    format: activeFormat.value,
     tag_sector: posterTag.value.sector,
     is_owner: Boolean(posterTag.value.is_owner)
   })
   const link = document.createElement('a')
-  link.href = posterDataUrl.value
+  link.href = url
   link.download = posterFileName()
   link.click()
 }
 
 async function sharePoster(): Promise<void> {
   const tag = posterTag.value
-  const blob = storyBlob.value
+  const blob = activeBlob.value
   if (!tag || !blob || !import.meta.client) return
-  const base = { tag_sector: tag.sector, is_owner: Boolean(tag.is_owner), method: 'native_share' }
+  const base = {
+    tag_sector: tag.sector,
+    is_owner: Boolean(tag.is_owner),
+    format: activeFormat.value,
+    method: 'native_share'
+  }
   try {
     const file = new File([blob], posterFileName(), { type: 'image/png' })
     await navigator.share({
       files: [file],
       title: resolvedTexts.value.posterBrand,
-      text: `${resolvedTexts.value.posterBrand} ${location.href}`
+      text: shareCaption.value
     })
     downloadedThisOpen.value = true
     trackEvent('poster_share', { ...base, outcome: 'shared' })
@@ -820,6 +958,84 @@ async function sharePoster(): Promise<void> {
     }
     trackEvent('poster_share', { ...base, outcome: 'fallback_download' })
     downloadPoster()
+  }
+}
+
+function shareToWhatsApp(): void {
+  if (!import.meta.client || !posterTag.value) return
+  trackEvent('poster_share', {
+    tag_sector: posterTag.value.sector,
+    method: 'whatsapp',
+    outcome: 'opened'
+  })
+  const url = `https://wa.me/?text=${encodeURIComponent(shareCaption.value)}`
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
+
+function shareToX(): void {
+  if (!import.meta.client || !posterTag.value) return
+  trackEvent('poster_share', {
+    tag_sector: posterTag.value.sector,
+    method: 'x_twitter',
+    outcome: 'opened'
+  })
+  const url = `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareCaption.value)}`
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
+
+async function copyDeepLink(): Promise<void> {
+  if (!import.meta.client || !posterTag.value) return
+  try {
+    await navigator.clipboard.writeText(tagDeepLink.value)
+    copiedLink.value = true
+    if (copiedTimer) clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => {
+      copiedLink.value = false
+    }, 2400)
+    trackEvent('poster_share', {
+      tag_sector: posterTag.value.sector,
+      method: 'copy_link',
+      outcome: 'copied'
+    })
+  } catch {
+    // fallback silently
+  }
+}
+
+async function handleSubscribe(): Promise<void> {
+  if (isSubscribing.value || !subscriberContact.value.trim()) return
+  isSubscribing.value = true
+  subscriberMessage.value = ''
+  try {
+    const res = await $fetch<{ ok: boolean; alreadySubscribed: boolean; channel: string }>(
+      '/api/subscribers/create',
+      {
+        method: 'POST',
+        body: {
+          contact: subscriberContact.value.trim(),
+          matchSlug: activeMatch.value?.slug || 'latest',
+          source: 'poster_modal'
+        }
+      }
+    )
+    subscriberStatus.value = 'saved'
+    subscriberMessage.value = res.alreadySubscribed
+      ? 'Você já está na lista da próxima Megafoto!'
+      : 'Pronto! Vamos avisar você na próxima Megafoto.'
+    subscriberContact.value = ''
+    try {
+      localStorage.setItem('megafoto_subscribed', '1')
+    } catch {
+      // ignore
+    }
+    trackEvent('next_match_subscribe', { channel: res.channel })
+  } catch (err: unknown) {
+    const apiErr = err as { data?: { message?: string }; message?: string }
+    subscriberStatus.value = 'error'
+    subscriberMessage.value =
+      apiErr?.data?.message || 'Informe um e-mail válido ou WhatsApp com DDD.'
+  } finally {
+    isSubscribing.value = false
   }
 }
 
@@ -834,7 +1050,8 @@ function onPrimaryAction(): void {
 function closePoster(): void {
   if (posterTag.value) {
     trackEvent('poster_close', {
-      downloaded: downloadedThisOpen.value
+      downloaded: downloadedThisOpen.value,
+      format: activeFormat.value
     })
   }
   setPosterTag(null)
@@ -844,79 +1061,166 @@ function closePoster(): void {
 <template>
   <div
     v-if="posterTag"
-    class="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+    class="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md sm:p-4"
     @click="closePoster"
   >
     <section
       ref="modalEl"
-      class="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/15 bg-[rgba(22,24,28,0.92)] p-4 font-ui shadow-2xl backdrop-blur-2xl sm:p-5"
+      class="max-h-[94dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/15 bg-[rgba(22,24,28,0.95)] p-4 font-ui shadow-2xl backdrop-blur-2xl sm:p-5"
       @click.stop
     >
-      <div class="mb-3 flex items-center justify-between gap-2 sm:mb-4">
+      <div class="mb-3 flex items-center justify-between gap-2">
         <div class="min-w-0">
           <p class="font-mono text-[10px] uppercase tracking-widest text-[#009FE3]">
-            {{ resolvedTexts.posterBrand }} • POSTER
+            {{ resolvedTexts.posterBrand }} • POSTER COM QR CODE
           </p>
-          <h3 class="truncate font-condensed text-2xl font-extrabold uppercase leading-tight text-white">
+          <h3 class="truncate font-condensed text-2xl font-extrabold uppercase leading-tight tracking-normal text-white">
             {{ posterTag.name }}
           </h3>
         </div>
         <button
           type="button"
           aria-label="Fechar pôster"
-          class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/5 text-white/70 transition-colors hover:bg-white/15 hover:text-white"
+          class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/5 text-lg text-white/70 transition-colors hover:bg-white/15 hover:text-white"
           @click="closePoster"
         >
           ×
         </button>
       </div>
 
+      <!-- Format switcher visible on all devices (4:5 Feed vs 9:16 Stories) -->
+      <div class="mb-3 grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-black/45 p-1 font-mono text-[10px] uppercase tracking-wider">
+        <button
+          type="button"
+          class="rounded-lg py-2 transition-colors"
+          :class="
+            activeFormat === 'story'
+              ? 'bg-[#009FE3] font-bold text-black'
+              : 'text-white/65 hover:text-white'
+          "
+          @click="selectFormat('story')"
+        >
+          STORIES (9:16)
+        </button>
+        <button
+          type="button"
+          class="rounded-lg py-2 transition-colors"
+          :class="
+            activeFormat === 'feed'
+              ? 'bg-[#009FE3] font-bold text-black'
+              : 'text-white/65 hover:text-white'
+          "
+          @click="selectFormat('feed')"
+        >
+          FEED (4:5)
+        </button>
+      </div>
+
       <div class="overflow-hidden rounded-xl border border-white/15 bg-black/70">
         <div
-          v-if="isGenerating"
+          v-if="isGenerating || !activePreviewUrl"
           class="flex aspect-[4/5] w-full items-center justify-center font-mono text-xs uppercase tracking-widest text-white/60"
         >
           GERANDO POSTER...
         </div>
         <img
-          v-else-if="posterDataUrl"
-          :src="posterDataUrl"
+          v-else
+          :src="activePreviewUrl"
           :alt="`Poster ${resolvedTexts.posterBrand} de ${posterTag.name}`"
-          class="mx-auto block max-h-[60dvh] w-auto object-contain"
+          class="mx-auto block max-h-[46dvh] w-auto object-contain"
         />
       </div>
 
-      <div class="mt-4 flex gap-3">
+      <!-- Primary share / download actions -->
+      <div class="mt-3.5 flex gap-2.5">
         <button
           type="button"
-          :disabled="!posterDataUrl || (canShareFiles && !storyBlob)"
+          :disabled="!activePreviewUrl || (canShareFiles && !activeBlob)"
           class="flex-1 rounded-lg bg-[#009FE3] py-3 font-condensed text-base font-bold uppercase tracking-wide text-black transition-colors hover:bg-white disabled:opacity-50"
           @click="onPrimaryAction"
         >
           {{
             canShareFiles
-              ? storyBlob
-                ? resolvedTexts.posterShareLabel
+              ? activeBlob
+                ? `${resolvedTexts.posterShareLabel} (${activeFormat === 'story' ? 'STORIES' : 'FEED'})`
                 : 'GERANDO...'
-              : resolvedTexts.posterDownloadLabel
+              : `${resolvedTexts.posterDownloadLabel} (${activeFormat === 'story' ? '9:16' : '4:5'})`
           }}
         </button>
         <button
           v-if="canShareFiles"
           type="button"
-          :disabled="!posterDataUrl"
-          class="rounded-lg border border-white/15 bg-white/5 px-4 py-3 font-mono text-[11px] uppercase text-white/80 transition-colors hover:bg-white/15 hover:text-white disabled:opacity-50"
+          :disabled="!activePreviewUrl"
+          class="rounded-lg border border-white/15 bg-white/5 px-4 py-3 font-mono text-[11px] uppercase text-white/85 transition-colors hover:bg-white/15 hover:text-white disabled:opacity-50"
           @click="downloadPoster"
         >
           BAIXAR
         </button>
+      </div>
+
+      <!-- Direct social & deep-link sharing bar (available on desktop & mobile alike) -->
+      <div class="mt-2.5 grid grid-cols-3 gap-2 font-mono text-[10px] uppercase tracking-wider">
         <button
           type="button"
-          class="rounded-lg border border-white/15 bg-white/5 px-4 py-3 font-mono text-[11px] uppercase text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-          @click="closePoster"
+          class="flex items-center justify-center gap-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/10 py-2.5 text-emerald-300 transition-colors hover:bg-emerald-500/20 hover:text-white"
+          @click="shareToWhatsApp"
         >
-          FECHAR
+          WHATSAPP
         </button>
+        <button
+          type="button"
+          class="flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 py-2.5 text-white/80 transition-colors hover:bg-white/15 hover:text-white"
+          @click="shareToX"
+        >
+          POSTAR NO X
+        </button>
+        <button
+          type="button"
+          class="flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 py-2.5 transition-colors"
+          :class="
+            copiedLink
+              ? 'border-[#009FE3] bg-[#009FE3]/20 text-[#33C6FF]'
+              : 'text-white/80 hover:bg-white/15 hover:text-white'
+          "
+          @click="copyDeepLink"
+        >
+          {{ copiedLink ? 'COPIADO ✓' : 'COPIAR LINK' }}
+        </button>
+      </div>
+
+      <p
+        v-if="!canShareFiles"
+        class="mt-2 text-center font-mono text-[10px] text-white/50"
+      >
+        Dica: baixe no formato 9:16 e poste nos Stories com o link da sua marcação!
+      </p>
+
+      <!-- Audience capture: Next Megafoto alert -->
+      <div class="mt-3.5 rounded-xl border border-white/10 bg-black/45 p-3">
+        <p class="font-mono text-[10px] uppercase tracking-wider text-[#009FE3]">
+          AVISE-ME DA PRÓXIMA MEGAFOTO
+        </p>
+        <p v-if="subscriberStatus === 'saved'" class="mt-1 font-mono text-[11px] text-emerald-300">
+          ✓ {{ subscriberMessage }}
+        </p>
+        <form v-else class="mt-2 flex gap-2" @submit.prevent="handleSubscribe">
+          <input
+            v-model="subscriberContact"
+            type="text"
+            placeholder="WhatsApp (DDD) ou e-mail"
+            class="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/60 px-3 py-2 text-xs text-white placeholder-white/35 focus:border-[#009FE3] focus:outline-none"
+          />
+          <button
+            type="submit"
+            :disabled="isSubscribing || !subscriberContact.trim()"
+            class="shrink-0 rounded-lg border border-[#009FE3]/60 bg-[#009FE3]/15 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#33C6FF] transition-colors hover:bg-[#009FE3] hover:text-black disabled:opacity-40"
+          >
+            {{ isSubscribing ? '...' : 'AVISAR' }}
+          </button>
+        </form>
+        <p v-if="subscriberStatus === 'error'" class="mt-1.5 font-mono text-[10px] text-red-300">
+          {{ subscriberMessage }}
+        </p>
       </div>
     </section>
   </div>
