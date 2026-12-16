@@ -21,7 +21,10 @@ export interface GigapixelViewerBridge {
   flyTo: (x: number, y: number, zoom?: number) => void
   resetHome: () => void
   pointToPixel: (x: number, y: number) => { xPx: number; yPx: number } | null
-  focusTag: (tag: FanTag, source?: 'user_click' | 'auto_featured') => void
+  focusTag: (
+    tag: FanTag,
+    source?: 'user_click' | 'auto_featured' | 'deep_link' | 'search' | 'browse'
+  ) => void
 }
 
 let activeBridge: GigapixelViewerBridge | null = null
@@ -57,6 +60,10 @@ export function useMegafotoState() {
   const isSplashDone = useState<boolean>('megafoto-splash-done', () => false)
   const currentZoom = useState<number>('megafoto-current-zoom', () => 1)
   const isVignetteEnabled = useState<boolean>('megafoto-vignette-enabled', () => true)
+  const isPinsVisible = useState<boolean>('megafoto-pins-visible', () => true)
+  const isPlacementMode = useState<boolean>('megafoto-placement-mode', () => false)
+  const isSearchOpen = useState<boolean>('megafoto-search-open', () => false)
+  const justCreatedTagId = useState<string | null>('megafoto-just-created-tag', () => null)
   const viewCenter = useState<{ x: number; y: number }>('megafoto-view-center', () => ({
     x: 0.5,
     y: 0.25
@@ -120,6 +127,9 @@ export function useMegafotoState() {
       activeTag.value = null
       pendingPoint.value = null
       posterTag.value = null
+      isPlacementMode.value = false
+      isSearchOpen.value = false
+      justCreatedTagId.value = null
     }
   }
 
@@ -190,6 +200,7 @@ export function useMegafotoState() {
     pendingPoint.value = point
     if (point) {
       activeTag.value = null
+      isPlacementMode.value = false
     }
   }
 
@@ -209,6 +220,30 @@ export function useMegafotoState() {
     isVignetteEnabled.value = !isVignetteEnabled.value
   }
 
+  function togglePins(): void {
+    isPinsVisible.value = !isPinsVisible.value
+  }
+
+  function setPlacementMode(active: boolean): void {
+    isPlacementMode.value = active
+    if (active) {
+      activeTag.value = null
+      pendingPoint.value = null
+      isSearchOpen.value = false
+    }
+  }
+
+  function setSearchOpen(open: boolean): void {
+    isSearchOpen.value = open
+    if (open) {
+      isPlacementMode.value = false
+    }
+  }
+
+  function setJustCreatedTagId(id: string | null): void {
+    justCreatedTagId.value = id
+  }
+
   return {
     activeMatch: readonly(activeMatch),
     matchesList: readonly(matchesList),
@@ -224,6 +259,10 @@ export function useMegafotoState() {
     isSplashDone: readonly(isSplashDone),
     currentZoom: readonly(currentZoom),
     isVignetteEnabled: readonly(isVignetteEnabled),
+    isPinsVisible: readonly(isPinsVisible),
+    isPlacementMode: readonly(isPlacementMode),
+    isSearchOpen: readonly(isSearchOpen),
+    justCreatedTagId: readonly(justCreatedTagId),
     viewCenter: readonly(viewCenter),
     noticeMessage: readonly(noticeMessage),
     applyMatchPayload,
@@ -239,6 +278,10 @@ export function useMegafotoState() {
     setPosterTag,
     setSplashDone,
     setCurrentZoom,
-    toggleVignette
+    toggleVignette,
+    togglePins,
+    setPlacementMode,
+    setSearchOpen,
+    setJustCreatedTagId
   }
 }

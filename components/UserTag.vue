@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useAnalytics } from '~/composables/useAnalytics'
-import { useMegafotoState } from '~/composables/useMegafotoState'
+import { getGigapixelBridge, useMegafotoState } from '~/composables/useMegafotoState'
+import { buildTagShareUrl } from '~/shared/growth'
 import type { DeleteTagApiResponse, FanTag, UpdateTagApiResponse } from '~/types/megafoto'
 
 const props = withDefaults(
@@ -25,10 +26,64 @@ const emit = defineEmits<{
   (e: 'generate-poster', tag: FanTag): void
 }>()
 
-const { matchSectorLabels, resolvedTexts, updateTag, removeTag } = useMegafotoState()
+const {
+  activeMatch,
+  tags,
+  matchSectorLabels,
+  resolvedTexts,
+  justCreatedTagId,
+  updateTag,
+  removeTag,
+  setJustCreatedTagId
+} = useMegafotoState()
 const { $gsap } = useNuxtApp()
 const { trackEvent } = useAnalytics()
+const runtimeConfig = useRuntimeConfig()
 const cardEl = ref<HTMLElement | null>(null)
+const copiedLink = ref(false)
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+
+const isJustCreated = computed(() => justCreatedTagId.value === props.tag.id)
+const currentTagIdx = computed(() => tags.value.findIndex((t) => t.id === props.tag.id))
+const hasMultipleTags = computed(() => tags.value.length > 1)
+
+function getTagDeepLink(): string {
+  const configured = String(runtimeConfig.public.siteUrl || '').replace(/\/+$/, '')
+  const base = configured || (import.meta.client ? window.location.origin : '')
+  return buildTagShareUrl(base, activeMatch.value?.slug, activeMatch.value?.isFeatured, props.tag.id)
+}
+
+function browseNeighborTag(delta: number): void {
+  if (!hasMultipleTags.value || currentTagIdx.value < 0) return
+  const nextIdx = (currentTagIdx.value + delta + tags.value.length) % tags.value.length
+  const next = tags.value[nextIdx]
+  if (next) {
+    getGigapixelBridge()?.focusTag(next, 'browse')
+  }
+}
+
+async function copyTagLink(): Promise<void> {
+  if (!import.meta.client) return
+  try {
+    await navigator.clipboard.writeText(getTagDeepLink())
+    copiedLink.value = true
+    if (copiedTimer) clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => {
+      copiedLink.value = false
+    }, 2200)
+    trackEvent('tag_link_copy', { tag_sector: props.tag.sector, is_owner: isOwner.value })
+  } catch {
+    // ignore clipboard errors
+  }
+}
+
+function shareTagWhatsApp(): void {
+  if (!import.meta.client) return
+  const texts = resolvedTexts.value
+  const msg = `Olha essa marcação (${props.tag.name}) na ${texts.posterBrand} — ${texts.homeTeam} ${texts.homeScore} × ${texts.awayScore} ${texts.awayTeam}: ${getTagDeepLink()}`
+  trackEvent('tag_whatsapp_share', { tag_sector: props.tag.sector, is_owner: isOwner.value })
+  window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer')
+}
 
 const isEditing = ref(false)
 const confirmDelete = ref(false)
@@ -193,6 +248,9 @@ async function confirmRemove(): Promise<void> {
   }
 }
 function requestPoster(): void {
+  if (isJustCreated.value) {
+    setJustCreatedTagId(null)
+  }
   trackEvent('poster_open', {
     tag_sector: props.tag.sector,
     is_owner: isOwner.value
@@ -275,7 +333,7 @@ function requestPoster(): void {
         <button
           type="button"
           aria-label="Fechar marcação"
-          class="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-full text-base text-white/50 transition-colors hover:bg-white/10 hover:text-white"
+          class="absolute right-2.5 top-2.5 flex h-9 w-9 items-center justify-center rounded-full text-lg text-white/60 transition-colors hover:bg-white/10 hover:text-white"
           @click.stop="emit('close')"
         >
           ×
@@ -343,37 +401,93 @@ function requestPoster(): void {
 
         <!-- Modo Visualização -->
         <template v-else>
-          <p
-            v-if="isOwner"
-            class="mb-1 font-mono text-[10px] uppercase tracking-widest text-[#F5C542]"
+          <div
+            v-if="isJustCreated"
+            class="mb-2.5 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-emerald-200"
           >
-            ● {{ resolvedTexts.ownerBadgeLabel }}
-          </p>
+            ✓ Presença marcada! Gere seu pôster para os Stories.
+          </div>
+
+          <div class="mb-1 flex items-center justify-between gap-2 pr-8">
+            <p
+              v-if="isOwner"
+              class="font-mono text-[10px] uppercase tracking-widest text-[#F5C542]"
+            >
+              ● {{ resolvedTexts.ownerBadgeLabel }}
+            </p>
+            <div v-else class="font-mono text-[10px] uppercase tracking-widest text-white/45">
+              TORCEDOR {{ currentTagIdx >= 0 ? `#${currentTagIdx + 1}` : '' }}
+            </div>
+
+            <div v-if="hasMultipleTags" class="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="Torcedor anterior"
+                title="Torcedor anterior"
+                class="flex h-7 w-7 items-center justify-center rounded-md border border-white/15 bg-white/5 font-mono text-xs text-white/75 transition-colors hover:border-[#009FE3] hover:text-white"
+                @click.stop="browseNeighborTag(-1)"
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                aria-label="Próximo torcedor"
+                title="Próximo torcedor"
+                class="flex h-7 w-7 items-center justify-center rounded-md border border-white/15 bg-white/5 font-mono text-xs text-white/75 transition-colors hover:border-[#009FE3] hover:text-white"
+                @click.stop="browseNeighborTag(1)"
+              >
+                ›
+              </button>
+            </div>
+          </div>
 
           <h3
-            class="break-words pr-6 font-condensed text-[32px] font-extrabold uppercase leading-[0.92] tracking-tight text-[#F8F9FA] sm:text-[44px]"
+            class="break-words pr-6 font-condensed text-[30px] font-extrabold uppercase leading-[0.98] tracking-normal text-[#F8F9FA] sm:text-[40px]"
           >
             {{ tag.name }}
           </h3>
 
-          <p class="mt-2 font-condensed text-base font-bold uppercase tracking-wide text-[#009FE3] sm:mt-3 sm:text-xl">
+          <p class="mt-2 font-condensed text-base font-bold uppercase tracking-wide text-[#009FE3] sm:mt-2.5 sm:text-xl">
             {{ tag.sector }}
           </p>
 
-          <p class="mt-2 text-sm italic leading-snug text-white/80 sm:mt-3 sm:text-lg">
+          <p class="mt-2 text-sm italic leading-snug text-white/80 sm:mt-2.5 sm:text-base">
             “{{ tag.comment }}”
           </p>
 
           <button
             type="button"
-            class="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-[#009FE3] py-2.5 font-condensed text-base font-bold uppercase tracking-wide text-black transition-colors hover:bg-white sm:mt-5 sm:py-3 sm:text-lg"
+            class="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-[#009FE3] py-2.5 font-condensed text-base font-bold uppercase tracking-wide text-black transition-colors hover:bg-white sm:mt-4 sm:py-3 sm:text-lg"
             @click.stop="requestPoster"
           >
-            {{ resolvedTexts.shareButtonLabel }}
+            {{ isJustCreated ? 'GERAR MEU PÔSTER AGORA' : resolvedTexts.shareButtonLabel }}
             <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4 12L12 4M12 4H5.5M12 4V10.5" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
             </svg>
           </button>
+
+          <!-- Quick deep-link & WhatsApp share row -->
+          <div class="mt-2 grid grid-cols-2 gap-2 font-mono text-[10px] uppercase tracking-wider">
+            <button
+              type="button"
+              class="rounded-lg border border-emerald-400/30 bg-emerald-500/10 py-2 text-emerald-300 transition-colors hover:bg-emerald-500/20 hover:text-white"
+              @click.stop="shareTagWhatsApp"
+            >
+              WHATSAPP
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-white/15 bg-white/5 py-2 transition-colors"
+              :class="
+                copiedLink
+                  ? 'border-[#009FE3] bg-[#009FE3]/20 text-[#33C6FF]'
+                  : 'text-white/80 hover:bg-white/15 hover:text-white'
+              "
+              @click.stop="copyTagLink"
+            >
+              {{ copiedLink ? 'LINK COPIADO ✓' : 'COPIAR LINK' }}
+            </button>
+          </div>
 
           <!-- Ações exclusivas do autor da marcação -->
           <div v-if="isOwner" class="mt-3 border-t border-white/10 pt-3">

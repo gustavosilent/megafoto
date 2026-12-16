@@ -15,8 +15,16 @@ const {
   focusTag
 } = useGigapixel(viewerContainerRef)
 
-const { activeTag, currentZoom, isVignetteEnabled, pendingPoint, setActiveTag, setPosterTag } =
-  useMegafotoState()
+const {
+  activeTag,
+  currentZoom,
+  isVignetteEnabled,
+  isPinsVisible,
+  isPlacementMode,
+  pendingPoint,
+  setActiveTag,
+  setPosterTag
+} = useMegafotoState()
 
 const vignetteOpacity = computed(() =>
   isVignetteEnabled.value ? Math.max(0.72, Math.min(1, 1 - (currentZoom.value - 1.5) * 0.05)) : 0
@@ -63,7 +71,11 @@ function handleGeneratePoster(tag: FanTag): void {
 <template>
   <div class="relative h-full w-full overflow-hidden bg-[#050505]">
     <!-- OpenSeadragon Gigapixel Canvas -->
-    <div ref="viewerContainerRef" class="relative z-0 h-full w-full cursor-grab active:cursor-grabbing" />
+    <div
+      ref="viewerContainerRef"
+      class="relative z-0 h-full w-full"
+      :class="isPlacementMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'"
+    />
 
     <!-- Vinheta / Spotlight sutil para focar o olhar no centro -->
     <div
@@ -77,7 +89,7 @@ function handleGeneratePoster(tag: FanTag): void {
     />
 
     <!-- Marcadores dos Torcedores sobre a Arquibancada -->
-    <div class="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+    <div v-if="isPinsVisible" class="pointer-events-none absolute inset-0 z-20 overflow-hidden">
       <UserTag
         v-for="marker in projectedMarkers"
         :key="marker.key"

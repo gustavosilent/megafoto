@@ -20,8 +20,10 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
     tags,
     activeTag,
     pendingPoint,
+    isPlacementMode,
     setActiveTag,
     setPendingPoint,
+    setPlacementMode,
     setCurrentZoom,
     setViewCenter,
     showNotice
@@ -166,12 +168,16 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
     }
   }
 
-  function focusTag(tag: FanTag, source: 'user_click' | 'auto_featured' = 'user_click'): void {
+  function focusTag(
+    tag: FanTag,
+    source: 'user_click' | 'auto_featured' | 'deep_link' | 'search' | 'browse' = 'user_click'
+  ): void {
     setActiveTag(tag)
-    if (source === 'user_click') {
+    if (source !== 'auto_featured') {
       trackEvent('tag_pin_select', {
         tag_sector: tag.sector,
-        is_owner: Boolean(tag.is_owner)
+        is_owner: Boolean(tag.is_owner),
+        source
       })
     }
     if (!osdViewer || !osdNs) return
@@ -313,7 +319,10 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
         viewer.viewport.goHome(false)
       },
       pointToPixel: (x: number, y: number) => resolveClosestWrappedPoint(x, y),
-      focusTag: (tag: FanTag, source?: 'user_click' | 'auto_featured') => focusTag(tag, source)
+      focusTag: (
+        tag: FanTag,
+        source?: 'user_click' | 'auto_featured' | 'deep_link' | 'search' | 'browse'
+      ) => focusTag(tag, source)
     })
 
     viewer.addHandler('open', () => {
@@ -363,13 +372,14 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
         return
       }
 
-      if (activeTag.value) {
+      if (activeTag.value && !isPlacementMode.value) {
         setActiveTag(null)
         return
       }
 
       const existingOwn = tags.value.find((t) => t.is_owner)
       if (existingOwn) {
+        setPlacementMode(false)
         trackEvent('tag_one_pin_limit_hit')
         focusTag(existingOwn, 'user_click')
         showNotice(resolvedTexts.value.onePinNotice)
@@ -379,6 +389,14 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
       const vpPoint = viewer.viewport.pointFromPixel(event.position, true)
       const resolvedX = wrapHorizontal ? wrapUnitX(vpPoint.x) : Math.min(1, Math.max(0, vpPoint.x))
       const clampedY = Math.min(activeImageAspect, Math.max(0, vpPoint.y))
+
+      // Evita marcações no teto/céu do estádio (fora da área das arquibancadas)
+      const minCrowdY = activeImageAspect * 0.14
+      const maxCrowdY = activeImageAspect * 0.96
+      if (clampedY < minCrowdY || clampedY > maxCrowdY) {
+        showNotice('Toque na arquibancada para marcar sua posição.')
+        return
+      }
 
       trackEvent('tag_form_open', {
         coord_x: Number(resolvedX.toFixed(3)),
