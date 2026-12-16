@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onMounted, ref, watch } from 'vue'
 import { useAnalytics } from '~/composables/useAnalytics'
 import { getGigapixelBridge, useMegafotoState } from '~/composables/useMegafotoState'
 import type { FanTag, MatchConfig } from '~/types/megafoto'
@@ -12,6 +12,19 @@ const modalEl = ref<HTMLElement | null>(null)
 const posterDataUrl = ref<string | null>(null)
 const isGenerating = ref(false)
 const downloadedThisOpen = ref(false)
+const storyBlob = ref<Blob | null>(null)
+const canShareFiles = ref(false)
+let buildToken = 0
+
+onMounted(() => {
+  try {
+    const probe = new File([new Blob(['x'], { type: 'image/png' })], 'poster.png', { type: 'image/png' })
+    canShareFiles.value =
+      typeof navigator.share === 'function' && Boolean(navigator.canShare?.({ files: [probe] }))
+  } catch {
+    canShareFiles.value = false
+  }
+})
 
 function drawRoundedRectPath(
   ctx: CanvasRenderingContext2D,
@@ -236,9 +249,12 @@ function drawTargetRing(ctx: CanvasRenderingContext2D, cx: number, cy: number, r
   ctx.restore()
 }
 
-function drawBroadcastScoreboard(ctx: CanvasRenderingContext2D, canvasWidth: number): void {
+function drawBroadcastScoreboard(
+  ctx: CanvasRenderingContext2D,
+  canvasWidth: number,
+  topY = 58
+): void {
   const texts = resolvedTexts.value
-  const topY = 58
   const boxH = 86
   const scoreW = 420
   const clockW = 132
@@ -334,26 +350,33 @@ function drawBroadcastScoreboard(ctx: CanvasRenderingContext2D, canvasWidth: num
   ctx.restore()
 }
 
-async function buildPoster(tag: FanTag): Promise<void> {
-  if (!import.meta.client) return
-  const startedAt = performance.now()
-  isGenerating.value = true
-  posterDataUrl.value = null
+type PosterFormat = 'feed' | 'story'
 
-  try {
+const POSTER_SIZE: Record<PosterFormat, { width: number; height: number; topShift: number; bottomShift: number }> = {
+  feed: { width: 1080, height: 1350, topShift: 0, bottomShift: 0 },
+  // 9:16 with room for Instagram Stories UI (profile header on top, reply bar at the bottom)
+  story: { width: 1080, height: 1920, topShift: 170, bottomShift: 200 }
+}
+
+async function renderPoster(
+  tag: FanTag,
+  format: PosterFormat
+): Promise<{ canvas: HTMLCanvasElement; sponsorCount: number } | null> {
+  if (!import.meta.client) return null
+
+  {
     if (document.fonts?.ready) {
       await document.fonts.ready
     }
 
     const match = activeMatch.value
     const texts = resolvedTexts.value
-    const width = 1080
-    const height = 1350
+    const { width, height, topShift, bottomShift } = POSTER_SIZE[format]
     const canvas = document.createElement('canvas')
     canvas.width = width
     canvas.height = height
     const ctx = canvas.getContext('2d')
-    if (!ctx) return
+    if (!ctx) return null
 
     ctx.fillStyle = '#050505'
     ctx.fillRect(0, 0, width, height)
@@ -419,26 +442,27 @@ async function buildPoster(tag: FanTag): Promise<void> {
       }
     }
 
-    const topGrad = ctx.createLinearGradient(0, 0, 0, 290)
+    const topGrad = ctx.createLinearGradient(0, 0, 0, 290 + topShift)
     topGrad.addColorStop(0, 'rgba(5, 5, 5, 0.88)')
     topGrad.addColorStop(1, 'rgba(5, 5, 5, 0)')
     ctx.fillStyle = topGrad
-    ctx.fillRect(0, 0, width, 290)
+    ctx.fillRect(0, 0, width, 290 + topShift)
 
-    const bottomGrad = ctx.createLinearGradient(0, 620, 0, height)
+    const bottomStart = height - 730
+    const bottomGrad = ctx.createLinearGradient(0, bottomStart, 0, height)
     bottomGrad.addColorStop(0, 'rgba(5, 5, 5, 0)')
     bottomGrad.addColorStop(0.36, 'rgba(5, 5, 5, 0.78)')
     bottomGrad.addColorStop(0.72, 'rgba(5, 5, 5, 0.94)')
     bottomGrad.addColorStop(1, 'rgba(5, 5, 5, 0.99)')
     ctx.fillStyle = bottomGrad
-    ctx.fillRect(0, 620, width, height - 620)
+    ctx.fillRect(0, bottomStart, width, height - bottomStart)
 
-    drawBroadcastScoreboard(ctx, width)
+    drawBroadcastScoreboard(ctx, width, 58 + topShift)
 
     if (match) {
       const pipSize = 328
       const pipX = width - 64 - pipSize
-      const pipY = 216
+      const pipY = 216 + topShift
 
       const markerInsidePip =
         bgMarker.markerX >= pipX - 24 &&
@@ -446,7 +470,7 @@ async function buildPoster(tag: FanTag): Promise<void> {
         bgMarker.markerY >= pipY - 24 &&
         bgMarker.markerY <= pipY + pipSize + 24
 
-      if (!markerInsidePip && bgMarker.markerY > 175 && bgMarker.markerY < 760) {
+      if (!markerInsidePip && bgMarker.markerY > 175 + topShift && bgMarker.markerY < height - 590) {
         ctx.save()
         ctx.strokeStyle = 'rgba(0, 159, 227, 0.65)'
         ctx.lineWidth = 2
@@ -544,7 +568,7 @@ async function buildPoster(tag: FanTag): Promise<void> {
 
     const padX = 68
     const contentW = width - padX * 2
-    const footerLineY = hasSponsors ? 1186 : 1244
+    const footerLineY = (hasSponsors ? height - 164 : height - 106) - bottomShift
 
     ctx.font = 'italic 400 34px "Inter", sans-serif'
     const commentLines = layoutWrappedLines(ctx, `“${tag.comment}”`, contentW, 3)
@@ -608,7 +632,7 @@ async function buildPoster(tag: FanTag): Promise<void> {
     ctx.restore()
 
     if (hasSponsors) {
-      const barY = 1246
+      const barY = footerLineY + 60
       const barH = 68
       const barInnerPadX = 28
       const barCenterY = barY + barH / 2
@@ -689,14 +713,44 @@ async function buildPoster(tag: FanTag): Promise<void> {
       ctx.restore()
     }
 
-    posterDataUrl.value = canvas.toDataURL('image/png')
+    return { canvas, sponsorCount: renderedSponsors.length }
+  }
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob | null> {
+  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/png'))
+}
+
+async function buildPoster(tag: FanTag): Promise<void> {
+  if (!import.meta.client) return
+  const token = ++buildToken
+  const startedAt = performance.now()
+  isGenerating.value = true
+  posterDataUrl.value = null
+  storyBlob.value = null
+
+  try {
+    const feed = await renderPoster(tag, 'feed')
+    if (token !== buildToken || !feed) return
+    posterDataUrl.value = feed.canvas.toDataURL('image/png')
     trackEvent('poster_ready', {
       generation_ms: Math.round(performance.now() - startedAt),
-      has_sponsors: hasSponsors,
-      sponsor_count: renderedSponsors.length
+      has_sponsors: feed.sponsorCount > 0,
+      sponsor_count: feed.sponsorCount
     })
   } finally {
-    isGenerating.value = false
+    if (token === buildToken) isGenerating.value = false
+  }
+
+  // Story (9:16) variant for native sharing; rendered after the preview, sequentially.
+  if (!canShareFiles.value) return
+  try {
+    const story = await renderPoster(tag, 'story')
+    if (token !== buildToken || !story) return
+    const blob = await canvasToBlob(story.canvas)
+    if (token === buildToken) storyBlob.value = blob
+  } catch {
+    // Share stays disabled; download remains available.
   }
 }
 
@@ -704,7 +758,9 @@ watch(
   posterTag,
   async (tag) => {
     if (!tag) {
+      buildToken++
       posterDataUrl.value = null
+      storyBlob.value = null
       downloadedThisOpen.value = false
       return
     }
@@ -721,6 +777,15 @@ watch(
   }
 )
 
+function posterFileName(): string {
+  const matchSlug = activeMatch.value?.slug || 'megafoto'
+  const userSlug = (posterTag.value?.name ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '')
+  return `${matchSlug}-${userSlug || 'torcedor'}.png`
+}
+
 function downloadPoster(): void {
   if (!posterDataUrl.value || !posterTag.value || !import.meta.client) return
   downloadedThisOpen.value = true
@@ -728,15 +793,42 @@ function downloadPoster(): void {
     tag_sector: posterTag.value.sector,
     is_owner: Boolean(posterTag.value.is_owner)
   })
-  const matchSlug = activeMatch.value?.slug || 'megafoto'
-  const userSlug = posterTag.value.name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '')
   const link = document.createElement('a')
   link.href = posterDataUrl.value
-  link.download = `${matchSlug}-${userSlug || 'torcedor'}.png`
+  link.download = posterFileName()
   link.click()
+}
+
+async function sharePoster(): Promise<void> {
+  const tag = posterTag.value
+  const blob = storyBlob.value
+  if (!tag || !blob || !import.meta.client) return
+  const base = { tag_sector: tag.sector, is_owner: Boolean(tag.is_owner), method: 'native_share' }
+  try {
+    const file = new File([blob], posterFileName(), { type: 'image/png' })
+    await navigator.share({
+      files: [file],
+      title: resolvedTexts.value.posterBrand,
+      text: `${resolvedTexts.value.posterBrand} ${location.href}`
+    })
+    downloadedThisOpen.value = true
+    trackEvent('poster_share', { ...base, outcome: 'shared' })
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      trackEvent('poster_share', { ...base, outcome: 'cancelled' })
+      return
+    }
+    trackEvent('poster_share', { ...base, outcome: 'fallback_download' })
+    downloadPoster()
+  }
+}
+
+function onPrimaryAction(): void {
+  if (canShareFiles.value) {
+    void sharePoster()
+  } else {
+    downloadPoster()
+  }
 }
 
 function closePoster(): void {
@@ -797,11 +889,26 @@ function closePoster(): void {
       <div class="mt-4 flex gap-3">
         <button
           type="button"
-          :disabled="!posterDataUrl"
+          :disabled="!posterDataUrl || (canShareFiles && !storyBlob)"
           class="flex-1 rounded-lg bg-[#009FE3] py-3 font-condensed text-base font-bold uppercase tracking-wide text-black transition-colors hover:bg-white disabled:opacity-50"
+          @click="onPrimaryAction"
+        >
+          {{
+            canShareFiles
+              ? storyBlob
+                ? resolvedTexts.posterShareLabel
+                : 'GERANDO...'
+              : resolvedTexts.posterDownloadLabel
+          }}
+        </button>
+        <button
+          v-if="canShareFiles"
+          type="button"
+          :disabled="!posterDataUrl"
+          class="rounded-lg border border-white/15 bg-white/5 px-4 py-3 font-mono text-[11px] uppercase text-white/80 transition-colors hover:bg-white/15 hover:text-white disabled:opacity-50"
           @click="downloadPoster"
         >
-          {{ resolvedTexts.posterDownloadLabel }}
+          BAIXAR
         </button>
         <button
           type="button"

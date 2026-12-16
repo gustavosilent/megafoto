@@ -73,6 +73,7 @@ A conexão e o instância Drizzle ficam centralizadas em [`../server/utils/db.ts
   - A intensidade (`vignetteOpacity`) suaviza automaticamente em níveis profundos de zoom e pode ser ligada/desligada a qualquer momento pelo botão **FOCO** no header direito ([`../composables/useMegafotoState.ts`](../composables/useMegafotoState.ts), [`../components/MatchExperience.vue`](../components/MatchExperience.vue)).
 - **Gerador de Pôster PNG ([`../components/SharePosterModal.vue`](../components/SharePosterModal.vue))**:
   - Renderiza client-side em Canvas `1080×1350` costurando tiles diretamente da URL R2 do jogo ativo, com recorte ampliado PiP do ponto marcado, placar broadcast, nome/setor/comentário do torcedor e barra publicitária com os logos dos patrocinadores no rodapé.
+  - Compartilhamento nativo: em navegadores com Web Share de arquivos (`navigator.canShare({ files })`, tipicamente mobile), o botão principal abre o share sheet do SO (Instagram Stories, WhatsApp etc.) com uma variante `1080×1920` (9:16, com safe zones para a UI de Stories) gerada após o preview; sem suporte, mantém o download do PNG `1080×1350`. Eventos GA4: `poster_share` (`outcome`: `shared`/`cancelled`/`fallback_download`) e `poster_download`.
 
 ---
 

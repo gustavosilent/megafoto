@@ -43,6 +43,7 @@ export interface PlatformDictionary {
   onePinNotice: string
   posterZoomLabel: string
   posterDownloadLabel: string
+  posterShareLabel: string
   matchesArchiveLabel: string
 }
 
