@@ -46,6 +46,7 @@ export const DEFAULT_PLATFORM_DICTIONARY: PlatformDictionary = {
     'Apenas 1 marcação por sessão nesta foto. Edite ou exclua seu pin dourado para mudar de lugar.',
   posterZoomLabel: 'ZOOM APROXIMADO',
   posterDownloadLabel: 'BAIXAR POSTER PNG',
+  posterShareLabel: 'COMPARTILHAR',
   matchesArchiveLabel: 'OUTROS JOGOS'
 }
 
@@ -133,6 +134,9 @@ export function sanitizePlatformDictionary(
     ),
     posterDownloadLabel: String(
       candidate.posterDownloadLabel ?? DEFAULT_PLATFORM_DICTIONARY.posterDownloadLabel
+    ),
+    posterShareLabel: String(
+      candidate.posterShareLabel ?? DEFAULT_PLATFORM_DICTIONARY.posterShareLabel
     ),
     matchesArchiveLabel: String(
       candidate.matchesArchiveLabel ?? DEFAULT_PLATFORM_DICTIONARY.matchesArchiveLabel

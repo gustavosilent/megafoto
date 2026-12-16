@@ -47,6 +47,7 @@ export const dictionaryPatchSchema = z
     onePinNotice: z.string().trim().min(1).max(220).optional(),
     posterZoomLabel: z.string().trim().min(1).max(40).optional(),
     posterDownloadLabel: z.string().trim().min(1).max(40).optional(),
+    posterShareLabel: z.string().trim().min(1).max(40).optional(),
     matchesArchiveLabel: z.string().trim().min(1).max(40).optional()
   })
   .strict()
