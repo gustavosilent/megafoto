@@ -1,118 +1,30 @@
-# Megafoto — Arquitetura Industrial Multi-Match
+# Architecture · discovery and proposed boundaries
 
-## 1. Visão Geral & Stack
+## Verified at 5ba9ffe
 
-O **Megafoto** é uma plataforma web mobile-first de visualização gigapixel voltada para panoramas de estádios e grandes eventos. Cada partida/foto armazena suas dimensões reais, URL base de tiles (Cloudflare R2 ou rota local `/tiles`), setores navegáveis, placar e metadados de SEO diretamente no banco de dados.
+- Nuxt 3 SSR pages/index.vue and pages/[match].vue pass latest or lowercase slug to components/MatchExperience.vue:51–118. server/api/matches/{latest,[slug]}.get.ts return published match, dictionary, summaries and stats. server/utils/matchStore.ts:153 orders featured first then date. MatchConfig has dimensions and a tile base, no immutable panorama revision. Admin edits can change both.
+- MatchExperience:254–291,354–366 skips the GSAP splash for session returns or tag queries. A timer focuses the requested loaded tag or the first tag. Search uses the same bridge. The dock index is independent of camera position.
+- composables/useGigapixel.ts:78–168,225–282,367–411 uses OpenSeadragon canvas and planar top-left viewport coordinates in image-width units. CSS pixels go through pointFromPixel(current), x wraps modulo one or clamps to [0,1], y clamps to [0,H/W] with a UI crowd band of 14–96% of height. pixelFromPoint projects visible integer wraps and the closest active copy. Zoom is viewport zoom, minimum max(0.4, container aspect / image aspect). XYZ z is OSD level minus minLevel, capped at ceil(log2(max dimension / tileSize)) for large images. Anonymous JPEG requests use match base/z/x/y.jpg, with local server/routes/tiles/[...path].get.ts serving photos/tiles for one hour of cache.
+- composables/useMegafotoState.ts:192–240 separates pin visibility, activeTag, isPlacementMode and pendingPoint. Placement clears the active card. A quick canvas click can also start a draft directly in browse. A pending point ends guided placement. TagForm owns submitting and draft state. UserTag buttons sit in a sibling layer above the canvas.
+- components/TagForm.vue:95–150 posts to server/api/tags/create.post.ts:13–134. Rate limit, Zod, publication, sanitization and blocked words precede owner lookup and Drizzle/Neon or local JSON insert. server/utils/db.ts:10–36 selects by DATABASE_URL. server/utils/localStore.ts:20,224 caches a cwd-relative .data/store.json. GET /api/tags resolves match ID, slug or latest and maps owner proof to is_owner. server/utils/ownerAuth.ts:15–35 uses an HTTP-only cookie or x-megafoto-owner. PATCH/DELETE compare tokens, admin routes are separate. SSR uses plain $fetch, so verify cookie forwarding before relying on reload ownership.
+- components/UserTag.vue:50–84 uses shared/growth.ts:32–40 for copy and WhatsApp. Match-level SSR metadata uses preview art. components/SharePosterModal.vue:193–264,418 onward composites bounded tiles and QR in browser canvas. No managed derivative purge or invitation lifecycle found. Downloads cannot be recalled.
+- vercel.json selects Nuxt. nuxt.config.ts:20–44 configures strict TS, headers, ADMIN_PASSWORD / NUXT_ADMIN_PASSWORD, DATABASE_URL, NUXT_PUBLIC_SITE_URL and NUXT_PUBLIC_GA_MEASUREMENT_ID. No general experiment flag system found. See [audit](TECHNICAL-AUDIT.md) for telemetry and checks.
 
-- **Frontend / SSR**: Nuxt 3 (`<script setup>`, TypeScript estrito), Tailwind CSS, OpenSeadragon e GSAP.
-- **Backend / Edge**: Nuxt Nitro Server Routes com validação Zod e rate limiting por IP.
-- **Banco de Dados**: Neon Postgres com Drizzle ORM (`DATABASE_URL`), com fallback JSON isolado em `.data/store.json` apenas quando `DATABASE_URL` não está configurada em desenvolvimento local.
-- **Armazenamento de Tiles & Mídia**: Cloudflare R2 (API S3 + CORS habilitado para o domínio de produção) e pasta `public/` para logos estáticos.
-- **Deploy**: Vercel (Single-Service Nuxt 3).
+## Proposed contracts to adapt
 
----
+- Resolve immutable match and panorama revision before camera movement. Prefer the existing coordinate type. If normalized, specify origin, wrapping and range. Round-trip a known landmark through screen → image → screen at multiple zooms. Do not assume planar math for spherical imagery.
+- Viewer modes are browse, placing, preview and saving. Cancel restores prior pin visibility and focus. A drag or pinch cannot commit placement. On failed save retain the draft.
+- Keep a public tag identifier separate from owner authorization and private invitation tokens. Suggested entities are Match, PanoramaRevision, Presence, Invitation, ShareAsset and optional PassportMembership. Link by stable IDs. Avoid duplicating public profile data in invites.
+- Invitation states are pending, claimed, declined, expired and revoked. Validate server-side and atomically transition pending to claimed with the presence write. Replays produce no duplicate. Opening or unfurling a link has no side effect on state.
+- Share routes resolve match, revision and target. Public previews use published data only. Private previews use generic match artwork. Asset keys include revision, crop, format and template version. Invalidate controlled caches on withdrawal.
+- Reuse synchronous rendering if measured cost permits. Introduce queued generation only when justified. Return a useful photo link even when export fails.
 
-## 2. Pipeline de Tiles Remotos (Cloudflare R2 & CORS)
+## Local implementation after M0
 
-1. **`../scripts/generate_tiles.py`** ([ver arquivo](../scripts/generate_tiles.py)):
-   - Fatiamento piramidal XYZ (`256×256` px em JPEG otimizado, com suporte a imagens gigantes incluindo TIFF/JPEG) gravado em `photos/tiles/{z}/{x}/{y}.jpg`.
-   - Gera `photos/tiles/meta.json` com `width`, `height` e `tileSize` exatos da foto processada.
-2. **`../scripts/upload_tiles.py`** ([ver arquivo](../scripts/upload_tiles.py)):
-   - Envia os tiles de forma paralela e incremental via API S3 para um prefixo dedicado no bucket R2 (`--prefix <slug>`), pulando arquivos já sincronizados e aplicando `Cache-Control: public, max-age=31536000, immutable`.
-   - Ao final, imprime os metadados (`width`, `height`, `tileSize`) prontos para cadastro no painel `/admin`.
-3. **`../scripts/cleanup_root_tiles.py`** ([ver arquivo](../scripts/cleanup_root_tiles.py)):
-   - Remove de forma segura objetos legados da raiz do bucket (`0/...`, `meta.json`) preservando todos os prefixos de partidas (`--yes` para confirmar).
-4. **Política de CORS no Cloudflare R2**:
-   - O bucket público R2 precisa permitir `GET` (e `HEAD`) para `AllowedOrigins` incluindo o domínio canônico de produção (ex.: `https://gremio360.com.br`) e, se necessário, domínios de preview. Sem o cabeçalho `Access-Control-Allow-Origin`, o OpenSeadragon ou a geração do pôster PNG no Canvas sofrem bloqueio CORS.
-5. **Fallback Local**:
-   - [`../server/routes/tiles/[...path].get.ts`](../server/routes/tiles/[...path].get.ts) serve tiles locais de `photos/tiles/` durante desenvolvimento offline (`tilesBaseUrl = '/tiles'`).
+The evidence above describes the starting revision. The following changes supersede the corresponding baseline behavior.
 
----
-
-## 3. Banco de Dados Conectado (Neon Postgres + Drizzle ORM)
-
-A conexão e o instância Drizzle ficam centralizadas em [`../server/utils/db.ts`](../server/utils/db.ts), utilizando o schema definido em [`../server/database/schema.ts`](../server/database/schema.ts):
-
-- **`matches`**: Catálogo de jogos/fotos gigapixel:
-  - Identidade & publicação: `id` (UUID), `slug` (único), `title`, `match_date`, `is_published`, `is_featured`.
-  - Mídia & geometria: `tiles_base_url`, `preview_image_url`, `image_width`, `image_height`, `tile_size`, `wrap_horizontal`.
-  - Placar & contexto: `home_team`, `home_score`, `away_team`, `away_score`, `match_minute`, `venue`, `competition`.
-  - Overrides & métricas: `splash_title`, `header_right_title`, `header_right_sub`, `poster_venue`, `seo_title`, `seo_description`, `sectors_json`, `text_overrides_json`, `visitors`.
-- **`tags`**: Marcações dos torcedores:
-  - `id`, `match_id` (`REFERENCES matches(id) ON DELETE CASCADE`), coordenadas normalizadas `(x, y)`, `name`, `sector`, `comment`, `owner_token`, `created_at`.
-- **`site_stats`**: Contador global persistente (`key = 'global'`, `visitors`).
-- **`site_config`**: Configuração global JSON (`key = 'main'`):
-  - `dictionary` (textos padrão da interface + objetos `sponsor1` e `sponsor2` com `{ text, image, link }`).
-  - `blockedWords` (lista normalizada de termos proibidos).
-
-### Migração & Compatibilidade
-
-- **[`../scripts/migrate_multimatch.mjs`](../scripts/migrate_multimatch.mjs)**: Script idempotente (com suporte a `--dry-run`) que cria/atualiza as tabelas no Neon Postgres, converte tags legadas sem `match_id`, transfere antigas dimensões/URLs de `.env` para o registro de jogo na tabela `matches` e limpa chaves obsoletas.
-- [`../server/utils/siteConfigStore.ts`](../server/utils/siteConfigStore.ts) e `sanitizePlatformDictionary` em [`../shared/defaults.ts`](../shared/defaults.ts) normalizam leituras antigas de `site_config` automaticamente, sem exigir alteração de DDL ao adicionar ou ajustar patrocinadores.
-
----
-
-## 4. Roteamento SEO Multi-Match & Contadores (4 Métricas)
-
-- **`/` ([`../pages/index.vue`](../pages/index.vue))**: Renderiza em SSR o jogo marcado como principal (`is_featured`) e publicado mais recente via `/api/matches/latest`.
-- **`/[match]` ([`../pages/[match].vue`](../pages/[match].vue))**: Rota SEO direta para qualquer partida pelo `slug` (`/api/matches/[slug]`), injetando `useSeoMeta`, OpenGraph e `<link rel="canonical">` no servidor com base em `NUXT_PUBLIC_SITE_URL` ([`../components/MatchExperience.vue`](../components/MatchExperience.vue)).
-- **Seletor de Jogos**: Quando há mais de uma partida publicada, o header exibe um seletor rápido para alternar entre as fotos.
-- **Contadores ao Vivo ([`../components/LiveStatsHud.vue`](../components/LiveStatsHud.vue))**:
-  - Exibe 4 métricas sincronizadas com o banco: **Visitas do Jogo**, **Visitas Globais**, **Tags do Jogo** e **Tags Globais**.
-  - `POST /api/stats/visit` incrementa atomicamente `matches.visitors` e `site_stats`, com deduplicação por cookie HTTP-only de 30 minutos por partida.
-
----
-
-## 5. Engine Gigapixel, Spotlight Vignette & Share Poster
-
-- **Visualizador & Culling ([`../components/GigapixelViewer.vue`](../components/GigapixelViewer.vue), [`../composables/useGigapixel.ts`](../composables/useGigapixel.ts))**:
-  - Inicializa o OpenSeadragon com suporte a `wrapHorizontal` cilíndrico e limites verticais (`visibilityRatio`).
-  - Converte cliques via `pointFromPixel` e projeta os pins via `pixelFromPoint` no evento `update-viewport` com DOM culling (incluindo réplica fantasma nas extremidades do loop horizontal).
-- **Vinheta / Spotlight Adaptativa ao Zoom (`FOCO`)**:
-  - Camada `z-10` (`pointer-events-none`) entre o canvas OpenSeadragon (`z-0`) e os marcadores (`z-20`/`z-30`) escurece suavemente as bordas para destacar o centro da busca sem bloquear arraste ou cliques.
-  - A intensidade (`vignetteOpacity`) suaviza automaticamente em níveis profundos de zoom e pode ser ligada/desligada a qualquer momento pelo botão **FOCO** no header direito ([`../composables/useMegafotoState.ts`](../composables/useMegafotoState.ts), [`../components/MatchExperience.vue`](../components/MatchExperience.vue)).
-- **Gerador de Pôster PNG ([`../components/SharePosterModal.vue`](../components/SharePosterModal.vue))**:
-  - Renderiza client-side em Canvas `1080×1350` costurando tiles diretamente da URL R2 do jogo ativo, com recorte ampliado PiP do ponto marcado, placar broadcast, nome/setor/comentário do torcedor e barra publicitária com os logos dos patrocinadores no rodapé.
-  - Compartilhamento nativo: em navegadores com Web Share de arquivos (`navigator.canShare({ files })`, tipicamente mobile), o botão principal abre o share sheet do SO (Instagram Stories, WhatsApp etc.) com uma variante `1080×1920` (9:16, com safe zones para a UI de Stories) gerada após o preview; sem suporte, mantém o download do PNG `1080×1350`. Eventos GA4: `poster_share` (`outcome`: `shared`/`cancelled`/`fallback_download`) e `poster_download`.
-
----
-
-## 6. Patrocinadores & Descoberta de Logos (`public/`)
-
-- **Slots de Patrocínio**: `sponsor1` e `sponsor2` (`{ text, image, link }`) substituem o antigo subtítulo fixo do header e podem ser configurados globalmente no `/admin` (ou sobrescritos por jogo via `text_overrides_json`).
-- **Descoberta Automática de Arquivos**:
-  - [`../shared/scanPublicLogos.ts`](../shared/scanPublicLogos.ts) varre `public/` recursivamente (`.png`, `.svg`, `.webp`, `.jpg`, `.jpeg`, `.avif`, ignorando dotfiles e `tiles/`).
-  - Executado em build time no [`../nuxt.config.ts`](../nuxt.config.ts) (`runtimeConfig.publicLogos`) e em runtime no endpoint autenticado [`../server/api/admin/logos.get.ts`](../server/api/admin/logos.get.ts), garantindo funcionamento tanto local quanto no runtime serverless da Vercel.
-- **Renderização**:
-  - No header esquerdo (`MatchExperience.vue`), exibe logo e/ou texto com link externo opcional (`target="_blank" rel="noopener noreferrer"`).
-  - No pôster PNG (`SharePosterModal.vue`), carrega os logos com `crossOrigin="anonymous"` (para não invalidar o export do canvas) e desenha a faixa inferior de patrocínio.
-
----
-
-## 7. Segurança, Moderação & Painel Admin (`/admin`)
-
-- **Autenticação Admin ([`../server/utils/adminAuth.ts`](../server/utils/adminAuth.ts))**: Cookie HTTP-only assinado com HMAC-SHA256, expiração de 12h e comparação em tempo constante (`timingSafeEqual`); exige `ADMIN_PASSWORD` em produção.
-- **Proteção de Cache & Headers**: Middleware [`../server/middleware/adminNoStore.ts`](../server/middleware/adminNoStore.ts) e `routeRules` em [`../nuxt.config.ts`](../nuxt.config.ts) garantem `Cache-Control: no-store` em `/api/admin/**`, além de `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` e `Permissions-Policy`.
-- **Rate Limiting & Validação**:
-  - [`../server/utils/rateLimit.ts`](../server/utils/rateLimit.ts) aplica limites por IP em login admin, criação de tags e contagem de visitas.
-  - [`../server/utils/validators.ts`](../server/utils/validators.ts) valida UUIDs, dimensões, setores e URLs seguras (`isSafeMediaUrl` / `isSafeLinkUrl`), bloqueando esquemas `javascript:` e `data:`.
-  - [`../server/utils/ownerAuth.ts`](../server/utils/ownerAuth.ts) vincula cada marcação ao cookie `owner_token` do criador (1 pin por sessão por jogo, permitindo edição/exclusão pelo próprio torcedor).
-- **Moderação Anti-Evasão ([`../server/utils/moderation.ts`](../server/utils/moderation.ts))**: Normaliza acentos, separadores e substituições l33t antes de persistir marcações ou edições.
-- **Painel Admin ([`../pages/admin.vue`](../pages/admin.vue))**:
-  - **Marcações**: Busca instantânea (nome, jogo, setor, comentário, ID), filtro por partida, edição inline e exclusão definitiva.
-  - **Jogos / Fotos**: CRUD completo com URL base R2, dimensões (`width × height`, `tileSize`), setores da arquibancada, placar, flags de publicação/capa principal (`/`) e SEO por partida.
-  - **Dicionário Global & Patrocinadores**: Edição de todos os rótulos da interface + seleção de logos em `public/` (ou URL externa) para `sponsor1` e `sponsor2` com preview ao vivo.
-  - **Palavras Bloqueadas**: Adição em lote e remoção em tempo real.
-
----
-
-## 8. Variáveis de Ambiente & Deploy (Vercel)
-
-Consulte [`../.env.example`](../.env.example) para o modelo completo:
-
-| Variável | Tipo na Vercel | Escopo | Finalidade |
-| --- | --- | --- | --- |
-| `DATABASE_URL` | **Secret** | Servidor | String de conexão do Neon Postgres |
-| `ADMIN_PASSWORD` | **Secret** | Servidor | Senha do painel `/admin` e assinatura HMAC da sessão |
-| `NUXT_PUBLIC_SITE_URL` | **Config** | Público / SSR | URL canônica do domínio (ex.: `https://gremio360.com.br`) para SEO/OG |
-| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | **Local** (`.env`) | Scripts Python | Upload e manutenção de tiles no Cloudflare R2 via `scripts/` |
+- MatchExperience now resolves public tags via server/api/tags/[id].get.ts before loading a match. It forwards owner cookies for tag data. Shared destinations use the match slug. The list requests up to 2,000 tags and adds an older targeted presence separately. Missing tags suppress unrelated automatic selection. Keep the legacy reader.
+- useViewAnalytics provides a view-scoped local event adapter. Legacy remote events require consent. Intro help waits for a drawn tile and visible controls. The marker layer is inert while placing, editing a point or hunting. shared/navigation.ts groups projected markers and checks configured sector and hunt regions. Never reuse a tile base for changed imagery of the same dimensions.
+- useInvitation keeps the private secret in a fragment and client memory. The invitations POST endpoint resolves and transitions without putting secrets in API paths. The moderated tag writer delegates final confirmation to server/utils/invitations.ts. A linked presence and sender digest provide attribution. The sender and recipient proofs depend on their respective browser cookies.
+- SharePosterModal generates only the selected variant. shared/cropTiles.ts accounts for partial wrap columns. Client object URLs are revoked on replacement, closing and unmounting. Public metadata uses match-level artwork. A removed tag is rechecked on regeneration. Already open views and third-party copies are outside immediate invalidation.
+- SupporterPassport uses optional recovery-code access. Linking requires the existing owner credential. SupporterStories has a separate offer and moderation lifecycle. Every tag edit clears editorial approval. Reports hide stories from subsequent reads. Inspect [rollout](ROLLOUT.md) before running against any persistent database.

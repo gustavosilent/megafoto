@@ -269,7 +269,12 @@ export function drawQrCodeOnCanvas(
 
   const pad = options?.paddingModules ?? 2
   const totalModules = qr.size + pad * 2
-  const modulePx = boxSize / totalModules
+  // Fractional canvas rectangles blur edges and can bleed into white cells.
+  const modulePx = Math.floor(boxSize / totalModules)
+  if (modulePx < 1) return false
+  const inset = (boxSize - qr.size * modulePx) / 2
+  const left = Math.round(x + inset)
+  const top = Math.round(y + inset)
 
   ctx.save()
   ctx.fillStyle = options?.bg ?? '#FFFFFF'
@@ -280,10 +285,10 @@ export function drawQrCodeOnCanvas(
     for (let c = 0; c < qr.size; c++) {
       if (qr.modules[r * qr.size + c]) {
         ctx.fillRect(
-          x + (c + pad) * modulePx,
-          y + (r + pad) * modulePx,
-          Math.ceil(modulePx),
-          Math.ceil(modulePx)
+          left + c * modulePx,
+          top + r * modulePx,
+          modulePx,
+          modulePx
         )
       }
     }

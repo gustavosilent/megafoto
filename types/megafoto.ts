@@ -1,4 +1,29 @@
+export interface Challenge {
+  id: string
+  title?: string
+  published?: boolean
+  clue: string
+  hint: string
+  revision: string
+  left: number
+  right: number
+  top: number
+  bottom: number
+}
+
 export interface MatchSector {
+  challenge?: Challenge
+  challenges?: readonly Challenge[]
+  region?: {
+    revision: string
+    left: number
+    right: number
+    top: number
+    bottom: number
+    tier?: string
+    gate?: string
+    block?: string
+  }
   id: string
   label: string
   shortLabel: string
@@ -81,6 +106,7 @@ export interface MatchConfig {
 }
 
 export interface MatchSummary {
+  thumbnail?: string | null
   id: string
   slug: string
   title: string
@@ -119,6 +145,8 @@ export interface PlatformStats {
 }
 
 export interface FanTag {
+  story?: string | null
+  reported?: boolean
   id: string
   match_id: string
   x: number

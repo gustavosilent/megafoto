@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useAnalytics } from '~/composables/useAnalytics'
 import { getGigapixelBridge, useMegafotoState } from '~/composables/useMegafotoState'
 import { buildTagShareUrl } from '~/shared/growth'
@@ -36,11 +36,49 @@ const {
   removeTag,
   setJustCreatedTagId
 } = useMegafotoState()
-const { $gsap } = useNuxtApp()
 const { trackEvent } = useAnalytics()
 const runtimeConfig = useRuntimeConfig()
-const cardEl = ref<HTMLElement | null>(null)
+const invitation = useInvitation()
+const { data: engagement, refresh: refreshEngagement } = useEngagement()
+const { targets } = useHunt()
+const hearts = computed(() => engagement.value.hearts[props.tag.id]?.count || 0)
+const badges = computed(() => {
+  const ids = engagement.value.badges[props.tag.id]
+  return ids ? targets.value.filter(t => ids.includes(t.id)) : []
+})
+const metrics = useViewAnalytics()
+const storyBusy = ref(false)
+const storyError = ref('')
+async function changeStoryPermission() {
+  const tag = props.tag
+  if (!tag.is_owner || !tag.comment.trim() || storyBusy.value) return
+  const action = tag.story ? 'withdraw' : 'offer'
+  storyBusy.value = true
+  storyError.value = ''
+  try {
+    await $fetch('/api/stories', { method: 'POST', body: { action, id: tag.id } })
+    updateTag({ ...tag, story: action === 'offer' ? 'pending' : null })
+    await refreshEngagement()
+  } catch {
+    storyError.value = 'Não conseguimos registrar tua escolha. Tenta novamente.'
+  } finally {
+    storyBusy.value = false
+  }
+}
+
 const copiedLink = ref(false)
+const manualCopy = ref(false)
+const reportState = ref('')
+async function reportTag() {
+  reportState.value = 'Enviando…'
+  try {
+    await $fetch('/api/tags/' + props.tag.id + '/report', { method: 'POST' })
+    reportState.value = 'Denúncia registrada'
+    await refreshEngagement()
+  } catch {
+    reportState.value = 'Tentar denunciar novamente'
+  }
+}
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
 const isJustCreated = computed(() => justCreatedTagId.value === props.tag.id)
@@ -63,9 +101,11 @@ function browseNeighborTag(delta: number): void {
 }
 
 async function copyTagLink(): Promise<void> {
+  metrics.share('copy')
   if (!import.meta.client) return
   try {
     await navigator.clipboard.writeText(getTagDeepLink())
+    manualCopy.value = false
     copiedLink.value = true
     if (copiedTimer) clearTimeout(copiedTimer)
     copiedTimer = setTimeout(() => {
@@ -73,11 +113,12 @@ async function copyTagLink(): Promise<void> {
     }, 2200)
     trackEvent('tag_link_copy', { tag_sector: props.tag.sector, is_owner: isOwner.value })
   } catch {
-    // ignore clipboard errors
+    manualCopy.value = true
   }
 }
 
 function shareTagWhatsApp(): void {
+  metrics.share('whatsapp')
   if (!import.meta.client) return
   const texts = resolvedTexts.value
   const msg = `Olha essa marcação (${props.tag.name}) na ${texts.posterBrand} — ${texts.homeTeam} ${texts.homeScore} × ${texts.awayScore} ${texts.awayTeam}: ${getTagDeepLink()}`
@@ -109,19 +150,16 @@ const isOwner = computed(() => Boolean(props.tag.is_owner))
 
 const CARD_GAP = 40
 const EDGE = 16
-const TOP_SAFE = 72
-const BOTTOM_SAFE = 56
 
 const cardStyle = computed(() => {
   const vw = props.viewportWidth || (import.meta.client ? window.innerWidth : 1280)
-  const vh = props.viewportHeight || (import.meta.client ? window.innerHeight : 720)
   const cardW = Math.min(340, vw - 24)
 
   if (vw < 640) {
     return {
       width: `${cardW}px`,
       left: `${(vw - cardW) / 2}px`,
-      bottom: '48px'
+      bottom: 'calc(52px + env(safe-area-inset-bottom))'
     }
   }
 
@@ -129,35 +167,15 @@ const cardStyle = computed(() => {
   if (left + cardW > vw - EDGE) left = props.xPx - CARD_GAP - cardW
   left = Math.min(vw - cardW - EDGE, Math.max(EDGE, left))
 
-  const halfH = isEditing.value ? 205 : 165
-  const top = Math.min(vh - BOTTOM_SAFE - halfH, Math.max(TOP_SAFE + halfH, props.yPx))
-
-  return {
-    width: `${cardW}px`,
-    left: `${left}px`,
-    top: `${top}px`,
-    transform: 'translateY(-50%)'
-  }
+  return { width: `${cardW}px`, left: `${left}px`, '--anchor-y': `${props.yPx}px` }
 })
 
 watch(
   () => [props.isOpen, props.tag.id] as const,
-  async ([open]) => {
+  () => {
     isEditing.value = false
     confirmDelete.value = false
     actionError.value = null
-    if (!open || !import.meta.client) return
-    await nextTick()
-    if (cardEl.value && $gsap) {
-      const isMobile = window.innerWidth < 640
-      $gsap.fromTo(
-        cardEl.value,
-        isMobile ? { opacity: 0, y: 18 } : { opacity: 0, x: -14 },
-        isMobile
-          ? { opacity: 1, y: 0, duration: 0.3, ease: 'expo.out' }
-          : { opacity: 1, x: 0, duration: 0.35, ease: 'expo.out' }
-      )
-    }
   },
   { immediate: true }
 )
@@ -187,8 +205,8 @@ async function saveEdit(): Promise<void> {
   const cleanName = editForm.name.trim()
   const cleanSector = editForm.sector.trim()
   const cleanComment = editForm.comment.trim()
-  if (!cleanName || !cleanSector || !cleanComment) {
-    actionError.value = 'Preencha nome, setor e recado.'
+  if (!cleanName || !cleanSector) {
+    actionError.value = 'Preencha nome e setor.'
     return
   }
 
@@ -266,10 +284,15 @@ function requestPoster(): void {
     type="button"
     data-megafoto-overlay
     :aria-label="`Abrir marcação de ${tag.name}`"
-    class="group pointer-events-auto absolute -m-3 p-3 focus:outline-none"
+    class="group pointer-events-auto absolute p-3 focus:outline-none"
     :style="{ left: `${xPx}px`, top: `${yPx}px`, transform: 'translate(-50%, -50%)' }"
     @click.stop="emit('select', tag)"
   >
+    <span v-if="hearts || badges.length" aria-hidden="true"
+      class="pointer-events-none absolute bottom-[80%] left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full bg-black/90 px-2 py-0.5 font-mono text-[11px] text-white shadow-lg">
+      <template v-if="hearts"><G3Icon name="heart" class="h-3 w-3 fill-current text-rose-400" />{{ hearts }}</template>
+      <template v-if="badges.length"><G3Icon name="trophy" class="h-3 w-3 text-[#F5C542]" />{{ badges.length }}</template>
+    </span>
     <span class="relative flex items-center justify-center">
       <span
         v-if="isOwner"
@@ -280,7 +303,7 @@ function requestPoster(): void {
         :class="
           isOwner
             ? 'h-4 w-4 bg-[#F5C542] shadow-[0_0_0_2px_rgba(0,0,0,0.85),0_0_18px_5px_rgba(245,197,66,0.95)]'
-            : 'h-3.5 w-3.5 bg-[#009FE3] shadow-[0_0_0_2px_rgba(0,0,0,0.7),0_0_12px_3px_rgba(0,159,227,0.95)]'
+            : 'h-3.5 w-3.5 bg-gremio shadow-[0_0_0_2px_rgba(0,0,0,0.7),0_0_12px_3px_rgba(0,159,227,0.95)]'
         "
       />
     </span>
@@ -317,218 +340,347 @@ function requestPoster(): void {
         :class="
           isOwner
             ? 'bg-[#F5C542] shadow-[0_0_10px_3px_rgba(245,197,66,0.95)]'
-            : 'bg-[#33C6FF] shadow-[0_0_8px_2px_rgba(0,159,227,0.9)]'
+            : 'bg-[var(--celeste-light)] shadow-[0_0_8px_2px_rgba(0,159,227,0.9)]'
         "
       />
     </div>
 
     <Teleport to="body">
       <article
-        ref="cardEl"
         data-megafoto-overlay
-        class="pointer-events-auto fixed z-50 max-h-[calc(100dvh-148px)] overflow-y-auto rounded-2xl border border-white/15 bg-black/55 bg-gradient-to-br from-white/[0.13] to-white/[0.03] p-4 shadow-2xl backdrop-blur-2xl sm:bg-black/40 sm:p-5"
-        :style="cardStyle"
+        class="pointer-events-auto fixed z-50 g3-photo-card g3-sheet overflow-y-auto p-4 sm:p-5"
+        :style="[cardStyle, { borderTop: isOwner ? '2px solid #F5C542' : '2px solid var(--celeste)' }]"
         @click.stop
       >
-        <button
-          type="button"
-          aria-label="Fechar marcação"
-          class="absolute right-2.5 top-2.5 flex h-9 w-9 items-center justify-center rounded-full text-lg text-white/60 transition-colors hover:bg-white/10 hover:text-white"
-          @click.stop="emit('close')"
-        >
-          ×
-        </button>
+        <header class="mb-3 flex items-center gap-2 border-b border-[var(--line)] pb-2.5">
+          <p v-if="isEditing" class="mr-auto font-mono text-[11px] uppercase tracking-wider text-accent">
+            Editar sua marcação
+          </p>
+          <template v-else>
+            <p
+              v-if="isOwner"
+              class="mr-auto min-w-0 font-mono text-[11px] font-medium uppercase tracking-widest text-[#F5C542]"
+            >
+              ● {{ resolvedTexts.ownerBadgeLabel }}
+            </p>
+            <div v-else class="mr-auto min-w-0 font-mono text-[11px] uppercase tracking-widest text-[var(--ink-muted)]">
+              TORCEDOR {{ currentTagIdx >= 0 ? `#${currentTagIdx + 1}` : '' }}
+            </div>
+
+            <div v-if="hasMultipleTags" class="flex items-center">
+              <G3Button
+                variant="quiet"
+                type="button"
+                aria-label="Torcedor anterior"
+                title="Torcedor anterior"
+                class="flex h-11 w-11 items-center justify-center rounded-l-sm border border-[var(--line-strong)] bg-[var(--surface-raised)] font-mono text-sm text-[var(--ink)] transition-colors hover:z-10 hover:border-[var(--celeste-light)] hover:text-[var(--celeste-light)]"
+                @click.stop="browseNeighborTag(-1)"
+              >
+                ‹
+              </G3Button>
+              <G3Button
+                variant="quiet"
+                type="button"
+                aria-label="Próximo torcedor"
+                title="Próximo torcedor"
+                class="-ml-px flex h-11 w-11 items-center justify-center rounded-r-sm border border-[var(--line-strong)] bg-[var(--surface-raised)] font-mono text-sm text-[var(--ink)] transition-colors hover:z-10 hover:border-[var(--celeste-light)] hover:text-[var(--celeste-light)]"
+                @click.stop="browseNeighborTag(1)"
+              >
+                ›
+              </G3Button>
+            </div>
+          </template>
+          <G3Button
+            variant="quiet"
+            type="button"
+            aria-label="Fechar marcação"
+            class="g3-close"
+            @click.stop="emit('close')"
+          >
+            ×
+          </G3Button>
+        </header>
 
         <!-- Modo Edição (visível apenas para o autor) -->
         <form v-if="isOwner && isEditing" class="space-y-3" @submit.prevent="saveEdit">
-          <p class="font-mono text-[10px] uppercase tracking-widest text-[#009FE3]">
-            EDITAR SUA MARCAÇÃO
-          </p>
-
-          <label class="block">
-            <span class="mb-1 block font-mono text-[10px] uppercase tracking-wider text-white/55">Nome</span>
+          <G3Field class="block">
+            <span class="mb-1 flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+              <span>Nome</span>
+              <span class="tabular-nums text-[var(--ink-dim)]">{{ editForm.name.length }}/80</span>
+            </span>
             <input
               v-model="editForm.name"
               type="text"
               maxlength="80"
               required
-              class="w-full rounded-lg border border-white/15 bg-black/45 px-3 py-1.5 font-condensed text-base font-bold uppercase tracking-wide text-white focus:border-[#009FE3] focus:outline-none sm:py-2 sm:text-lg"
+              class="w-full px-3 py-1.5 font-condensed text-base font-bold uppercase tracking-wide text-[var(--ink)] sm:py-2 sm:text-lg"
             />
-          </label>
+          </G3Field>
 
-          <label class="block">
-            <span class="mb-1 block font-mono text-[10px] uppercase tracking-wider text-white/55">Setor</span>
+          <G3Field class="block">
+            <span class="mb-1 block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">Setor</span>
             <select
               v-model="editForm.sector"
-              class="w-full rounded-lg border border-white/15 bg-[#141518] px-3 py-1.5 font-condensed text-sm font-bold uppercase tracking-wide text-[#009FE3] focus:border-[#009FE3] focus:outline-none sm:py-2 sm:text-base"
+              class="w-full px-3 py-1.5 font-condensed text-sm font-bold uppercase tracking-wide text-accent sm:py-2 sm:text-base"
             >
               <option v-for="sec in editableSectors" :key="sec" :value="sec">{{ sec }}</option>
             </select>
-          </label>
+          </G3Field>
 
-          <label class="block">
-            <span class="mb-1 block font-mono text-[10px] uppercase tracking-wider text-white/55">Recado</span>
+          <G3Field class="block">
+            <span class="mb-1 flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+              <span>Recado</span>
+              <span class="tabular-nums text-[var(--ink-dim)]">{{ editForm.comment.length }}/240</span>
+            </span>
             <textarea
               v-model="editForm.comment"
               rows="2"
               maxlength="240"
-              required
-              class="w-full resize-none rounded-lg border border-white/15 bg-black/45 px-3 py-1.5 text-sm italic text-white focus:border-[#009FE3] focus:outline-none sm:py-2 sm:text-base"
+              class="w-full resize-none px-3 py-1.5 text-sm italic text-[var(--ink)] sm:py-2 sm:text-base"
             />
-          </label>
+          </G3Field>
 
-          <p v-if="actionError" class="font-mono text-[11px] uppercase text-red-300">
+          <p v-if="tag.story" class="g3-card-section px-3 py-2 text-xs text-[var(--ink-muted)]">
+            Editar o recado remove a autorização atual em Histórias.
+          </p>
+
+          <p v-if="actionError" role="alert" class="font-mono text-[11px] uppercase text-[#ffabae]">
             {{ actionError }}
           </p>
 
           <div class="flex gap-2 pt-1">
-            <button
+            <G3Button
+              variant="primary"
               type="submit"
-              :disabled="isSaving"
-              class="flex-1 rounded-lg bg-[#009FE3] py-2.5 font-condensed text-base font-bold uppercase tracking-wide text-black transition-colors hover:bg-white disabled:opacity-50"
+              :loading="isSaving"
+              class="flex-1"
             >
               {{ isSaving ? 'SALVANDO...' : 'SALVAR' }}
-            </button>
-            <button
+            </G3Button>
+            <G3Button
               type="button"
-              class="rounded-lg border border-white/15 bg-white/5 px-3.5 py-2.5 font-mono text-[11px] uppercase text-white/80 transition-colors hover:bg-white/15 hover:text-white"
+              :disabled="isSaving"
               @click="cancelEditing"
             >
               CANCELAR
-            </button>
+            </G3Button>
           </div>
         </form>
 
         <!-- Modo Visualização -->
         <template v-else>
+          <!-- Zona 1: Identidade e Prova Social -->
           <div
             v-if="isJustCreated"
-            class="mb-2.5 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-emerald-200"
+            role="status"
+            class="mb-3 border-l-2 border-emerald-400 bg-emerald-950/45 px-2.5 py-1.5 font-mono text-[10px] leading-snug uppercase tracking-wider text-emerald-200"
           >
             ✓ Presença marcada! Gere seu pôster para os Stories.
           </div>
 
-          <div class="mb-1 flex items-center justify-between gap-2 pr-8">
-            <p
-              v-if="isOwner"
-              class="font-mono text-[10px] uppercase tracking-widest text-[#F5C542]"
-            >
-              ● {{ resolvedTexts.ownerBadgeLabel }}
-            </p>
-            <div v-else class="font-mono text-[10px] uppercase tracking-widest text-white/45">
-              TORCEDOR {{ currentTagIdx >= 0 ? `#${currentTagIdx + 1}` : '' }}
-            </div>
-
-            <div v-if="hasMultipleTags" class="flex items-center gap-1">
-              <button
-                type="button"
-                aria-label="Torcedor anterior"
-                title="Torcedor anterior"
-                class="flex h-7 w-7 items-center justify-center rounded-md border border-white/15 bg-white/5 font-mono text-xs text-white/75 transition-colors hover:border-[#009FE3] hover:text-white"
-                @click.stop="browseNeighborTag(-1)"
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0 flex-1">
+              <h3
+                class="break-words font-condensed text-[28px] font-extrabold uppercase leading-[0.95] tracking-normal text-[var(--ink)] sm:text-[32px]"
               >
-                ‹
-              </button>
-              <button
-                type="button"
-                aria-label="Próximo torcedor"
-                title="Próximo torcedor"
-                class="flex h-7 w-7 items-center justify-center rounded-md border border-white/15 bg-white/5 font-mono text-xs text-white/75 transition-colors hover:border-[#009FE3] hover:text-white"
-                @click.stop="browseNeighborTag(1)"
-              >
-                ›
-              </button>
+                {{ tag.name }}
+              </h3>
+              <p class="mt-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-accent">
+                {{ tag.sector }}
+              </p>
             </div>
+            <StoryHeart v-if="engagement.hearts[tag.id]" :id="tag.id" class="shrink-0" />
           </div>
 
-          <h3
-            class="break-words pr-6 font-condensed text-[30px] font-extrabold uppercase leading-[0.98] tracking-normal text-[#F8F9FA] sm:text-[40px]"
+          <p
+            v-if="tag.comment"
+            class="mt-2.5 border-l-2 border-[var(--celeste)]/55 pl-2.5 text-sm italic leading-snug text-[var(--ink)]/90 sm:text-base"
           >
-            {{ tag.name }}
-          </h3>
-
-          <p class="mt-2 font-condensed text-base font-bold uppercase tracking-wide text-[#009FE3] sm:mt-2.5 sm:text-xl">
-            {{ tag.sector }}
-          </p>
-
-          <p class="mt-2 text-sm italic leading-snug text-white/80 sm:mt-2.5 sm:text-base">
             “{{ tag.comment }}”
           </p>
 
-          <button
-            type="button"
-            class="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-[#009FE3] py-2.5 font-condensed text-base font-bold uppercase tracking-wide text-black transition-colors hover:bg-white sm:mt-4 sm:py-3 sm:text-lg"
-            @click.stop="requestPoster"
-          >
-            {{ isJustCreated ? 'GERAR MEU PÔSTER AGORA' : resolvedTexts.shareButtonLabel }}
-            <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M4 12L12 4M12 4H5.5M12 4V10.5" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
-            </svg>
-          </button>
-
-          <!-- Quick deep-link & WhatsApp share row -->
-          <div class="mt-2 grid grid-cols-2 gap-2 font-mono text-[10px] uppercase tracking-wider">
-            <button
-              type="button"
-              class="rounded-lg border border-emerald-400/30 bg-emerald-500/10 py-2 text-emerald-300 transition-colors hover:bg-emerald-500/20 hover:text-white"
-              @click.stop="shareTagWhatsApp"
+          <div v-if="badges.length" class="mt-2.5 flex flex-wrap gap-1.5">
+            <G3Badge
+              v-for="badge in badges"
+              :key="badge.id"
+              class="g3-badge--compact inline-flex max-w-full items-center gap-1.5 rounded-sm uppercase"
             >
-              WHATSAPP
-            </button>
-            <button
-              type="button"
-              class="rounded-lg border border-white/15 bg-white/5 py-2 transition-colors"
-              :class="
-                copiedLink
-                  ? 'border-[#009FE3] bg-[#009FE3]/20 text-[#33C6FF]'
-                  : 'text-white/80 hover:bg-white/15 hover:text-white'
-              "
-              @click.stop="copyTagLink"
-            >
-              {{ copiedLink ? 'LINK COPIADO ✓' : 'COPIAR LINK' }}
-            </button>
+              <G3Icon name="trophy" class="h-3.5 w-3.5 shrink-0" />
+              <span class="break-words">{{ badge.title || badge.clue }}</span>
+            </G3Badge>
           </div>
 
-          <!-- Ações exclusivas do autor da marcação -->
-          <div v-if="isOwner" class="mt-3 border-t border-white/10 pt-3">
-            <p v-if="actionError" class="mb-2 font-mono text-[11px] uppercase text-red-300">
+          <!-- Zona 2: Compartilhar & Convidar -->
+          <div class="mt-3.5 space-y-2 border-t border-[var(--line)] pt-3.5">
+            <G3Button
+              variant="primary"
+              type="button"
+              class="w-full"
+              @click.stop="requestPoster"
+            >
+              {{ isJustCreated ? 'GERAR MEU PÔSTER AGORA' : resolvedTexts.shareButtonLabel }}
+              <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 12L12 4M12 4H5.5M12 4V10.5" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
+              </svg>
+            </G3Button>
+
+            <div class="grid grid-cols-2 gap-2">
+              <G3Button
+                type="button"
+                class="g3-small-action w-full !border-emerald-400/35 !text-emerald-300"
+                @click.stop="shareTagWhatsApp"
+              >
+                WHATSAPP
+              </G3Button>
+              <G3Button
+                type="button"
+                class="g3-small-action w-full"
+                :class="copiedLink ? '!border-[var(--celeste)] !text-accent' : ''"
+                @click.stop="copyTagLink"
+              >
+                {{ copiedLink ? 'LINK COPIADO ✓' : 'COPIAR LINK' }}
+              </G3Button>
+            </div>
+
+            <input
+              v-if="manualCopy"
+              readonly
+              aria-label="Link da marcação"
+              class="w-full select-text px-2.5 py-2 font-mono text-xs text-[var(--ink)]"
+              :value="getTagDeepLink()"
+              @focus="($event.target as HTMLInputElement).select()"
+            />
+
+            <G3Button
+              variant="quiet"
+              type="button"
+              class="flex min-h-11 w-full items-center justify-between gap-2 rounded-sm px-2.5 font-mono text-[11px] uppercase tracking-wider text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-raised)] hover:text-[var(--ink)]"
+              @click="invitation.start"
+            >
+              <span class="inline-flex items-center gap-2">
+                <G3Icon name="friend" class="h-4 w-4 text-accent" />
+                <span>Encontrar um amigo</span>
+              </span>
+              <span aria-hidden="true" class="text-[var(--ink-dim)]">›</span>
+            </G3Button>
+          </div>
+
+          <!-- Zona 3: Autorização Editorial (Histórias da Arquibancada) -->
+          <section v-if="isOwner && tag.comment.trim()" class="g3-card-section mt-3 space-y-2 p-3">
+            <div class="flex items-center justify-between gap-2">
+              <h4 class="min-w-0 font-condensed text-sm font-extrabold uppercase tracking-wide text-[var(--ink)]">
+                Histórias da arquibancada
+              </h4>
+              <span
+                v-if="!tag.story"
+                role="status"
+                class="g3-status-pill shrink-0 text-[var(--ink-muted)]"
+              >
+                Privado
+              </span>
+              <span
+                v-else-if="tag.story === 'pending'"
+                role="status"
+                class="g3-status-pill shrink-0 text-[#F5C542]"
+              >
+                Em revisão
+              </span>
+              <span
+                v-else
+                role="status"
+                class="g3-status-pill shrink-0 text-emerald-300"
+              >
+                Publicação autorizada
+              </span>
+            </div>
+            <p v-if="!tag.story" class="text-xs leading-relaxed text-[var(--ink-muted)]">
+              Teu nome e recado podem aparecer em Histórias após a revisão.
+            </p>
+            <G3Button
+              type="button"
+              :variant="tag.story ? 'quiet' : 'secondary'"
+              class="g3-small-action w-full uppercase"
+              :class="
+                tag.story
+                  ? 'flex min-h-11 items-center justify-center rounded-sm border border-[var(--line)] bg-transparent text-[var(--ink-muted)] transition-colors hover:border-[#ffabae]/50 hover:text-[#ffabae]'
+                  : '!border-[var(--celeste)]/70 !bg-[var(--celeste)]/10 !text-accent'
+              "
+              :loading="storyBusy"
+              @click="changeStoryPermission"
+            >
+              {{ tag.story ? 'Retirar autorização' : 'Publicar meu recado' }}
+            </G3Button>
+            <p v-if="storyError" role="alert" class="text-xs text-[#ffabae]">{{ storyError }}</p>
+          </section>
+
+          <!-- Zona 4: Gerenciamento (Autor) ou Denúncia (Visitante) -->
+          <div v-if="isOwner" class="mt-3 border-t border-[var(--line)] pt-2.5">
+            <p v-if="actionError" role="alert" class="mb-2 font-mono text-[11px] uppercase text-[#ffabae]">
               {{ actionError }}
             </p>
 
-            <div v-if="!confirmDelete" class="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                class="rounded-lg border border-white/15 bg-white/5 py-2 font-mono text-[11px] uppercase tracking-wider text-white/85 transition-colors hover:border-[#009FE3] hover:text-white"
-                @click="startEditing"
-              >
-                EDITAR
-              </button>
-              <button
-                type="button"
-                class="rounded-lg border border-red-400/25 bg-red-500/10 py-2 font-mono text-[11px] uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500/25 hover:text-white"
-                @click="confirmDelete = true"
-              >
-                EXCLUIR
-              </button>
+            <div v-if="!confirmDelete" class="flex items-center justify-between gap-2">
+              <span class="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-dim)]">
+                Gerenciar
+              </span>
+              <div class="flex items-center gap-2">
+                <G3Button
+                  variant="quiet"
+                  type="button"
+                  class="g3-small-action inline-flex items-center justify-center rounded-sm border border-[var(--line)] bg-transparent uppercase text-[var(--ink-muted)] transition-colors hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                  :disabled="storyBusy"
+                  @click="startEditing"
+                >
+                  EDITAR
+                </G3Button>
+                <G3Button
+                  variant="quiet"
+                  type="button"
+                  class="g3-small-action inline-flex items-center justify-center rounded-sm border border-transparent uppercase text-[#ffabae] transition-colors hover:border-[#ffabae]/40"
+                  :disabled="storyBusy"
+                  @click="confirmDelete = true"
+                >
+                  EXCLUIR
+                </G3Button>
+              </div>
             </div>
 
-            <div v-else class="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                :disabled="isDeleting"
-                class="rounded-lg bg-red-500 py-2 font-mono text-[11px] font-semibold uppercase tracking-wider text-white transition-colors hover:bg-red-400 disabled:opacity-50"
-                @click="confirmRemove"
-              >
-                {{ isDeleting ? 'EXCLUINDO...' : 'CONFIRMAR' }}
-              </button>
-              <button
-                type="button"
-                class="rounded-lg border border-white/15 bg-white/5 py-2 font-mono text-[11px] uppercase tracking-wider text-white/80 transition-colors hover:bg-white/15"
-                @click="confirmDelete = false"
-              >
-                CANCELAR
-              </button>
+            <div v-else class="space-y-2 rounded-sm border border-[#ffabae]/45 bg-[#ffabae]/10 p-2.5">
+              <p class="font-mono text-[11px] text-[var(--ink)]">
+                Remover tua marcação desta foto?
+              </p>
+              <div class="flex items-center justify-end gap-2">
+                <G3Button
+                  type="button"
+                  class="g3-small-action"
+                  :disabled="isDeleting"
+                  @click="confirmDelete = false"
+                >
+                  CANCELAR
+                </G3Button>
+                <G3Button
+                  variant="danger"
+                  type="button"
+                  class="g3-small-action"
+                  :loading="isDeleting"
+                  @click="confirmRemove"
+                >
+                  {{ isDeleting ? 'EXCLUINDO...' : 'CONFIRMAR' }}
+                </G3Button>
+              </div>
             </div>
+          </div>
+
+          <div v-else class="mt-3 flex justify-end border-t border-[var(--line)] pt-2">
+            <G3Button
+              variant="quiet"
+              type="button"
+              class="min-h-11 px-2 font-mono text-[11px] uppercase tracking-wider text-[var(--ink-muted)] hover:text-[#ffabae]"
+              :disabled="reportState === 'Enviando…' || reportState === 'Denúncia registrada'"
+              @click="reportTag"
+            >
+              {{ reportState || 'Denunciar marcação' }}
+            </G3Button>
           </div>
         </template>
       </article>

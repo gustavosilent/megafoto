@@ -52,7 +52,24 @@ export const dictionaryPatchSchema = z
   })
   .strict()
 
+const challengeSchema = z.object({
+  title: z.string().trim().max(80).optional(),
+  published: z.boolean().optional(),
+  id: z.string().min(1).max(64), clue: z.string().trim().min(1).max(160), hint: z.string().trim().min(1).max(160),
+  revision: z.string().min(1).max(550),
+  left: z.number().min(0).max(1), right: z.number().min(0).max(1),
+  top: z.number().min(0), bottom: z.number().min(0)
+}).refine(r => r.top < r.bottom && r.left !== r.right)
+
 export const matchSectorSchema = z.object({
+  challenge: challengeSchema.optional(),
+  challenges: z.array(challengeSchema).max(20).optional(),
+  region: z.object({
+    revision: z.string().min(1).max(550),
+    left: z.number().min(0).max(1), right: z.number().min(0).max(1),
+    top: z.number().min(0), bottom: z.number().min(0),
+    tier: z.string().max(40).optional(), gate: z.string().max(40).optional(), block: z.string().max(40).optional()
+  }).refine(r => r.top < r.bottom && r.left !== r.right).optional(),
   id: z.string().trim().min(1).max(40),
   label: z.string().trim().min(1).max(60),
   shortLabel: z.string().trim().min(1).max(24),
@@ -92,7 +109,7 @@ export const upsertMatchSchema = z.object({
   imageWidth: z.number().int().min(256).max(500000),
   imageHeight: z.number().int().min(256).max(500000),
   tileSize: z.number().int().min(64).max(2048).default(256),
-  wrapHorizontal: z.boolean().default(true),
+  wrapHorizontal: z.boolean().default(false),
   homeTeam: z.string().trim().min(1).max(16),
   homeScore: z.string().trim().min(1).max(6),
   awayTeam: z.string().trim().min(1).max(16),
@@ -106,21 +123,25 @@ export const upsertMatchSchema = z.object({
   posterVenue: z.string().trim().max(80).nullable().optional(),
   seoTitle: z.string().trim().max(120).nullable().optional(),
   seoDescription: z.string().trim().max(260).nullable().optional(),
-  sectors: z.array(matchSectorSchema).min(1).max(20),
+  sectors: z.array(matchSectorSchema).min(1).max(20).refine(sectors => {
+    const ids = sectors.flatMap(s => [...(s.challenge ? [s.challenge] : []), ...(s.challenges || [])]).map(t => t.id)
+    return ids.length <= 20 && new Set(ids).size === ids.length
+  }, 'Usa até 20 desafios com identificadores distintos.'),
   textOverrides: dictionaryPatchSchema.optional().default({})
 })
 
 export const createTagBodySchema = z.object({
+  invitation: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   matchId: z.string().uuid('matchId inválido.'),
   x: z.number().min(0).max(1),
   y: z.number().min(0).max(10),
   name: z.string().trim().min(1, 'Informe seu nome').max(80),
   sector: z.string().trim().min(1, 'Informe o setor').max(120),
-  comment: z.string().trim().min(1, 'Escreva um comentário').max(280)
+  comment: z.string().trim().max(280).default('')
 })
 
 export const updateTagBodySchema = z.object({
   name: z.string().trim().min(1, 'Informe seu nome').max(80),
   sector: z.string().trim().min(1, 'Informe o setor').max(120),
-  comment: z.string().trim().min(1, 'Escreva um comentário').max(280)
+  comment: z.string().trim().max(280).default('')
 })

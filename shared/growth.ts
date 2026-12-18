@@ -32,11 +32,11 @@ export function inferSectorForPoint(
 export function buildTagShareUrl(
   baseUrl: string,
   matchSlug: string | null | undefined,
-  isFeatured: boolean | undefined,
+  _isFeatured: boolean | undefined,
   tagId: string
 ): string {
   const cleanBase = baseUrl.replace(/\/+$/, '')
-  const path = !isFeatured && matchSlug ? `/${encodeURIComponent(matchSlug)}` : ''
+  const path = matchSlug ? `/${encodeURIComponent(matchSlug)}` : ''
   return `${cleanBase}${path}?tag=${encodeURIComponent(tagId)}`
 }
 

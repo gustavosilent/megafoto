@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict'
+
+export async function links(page, origin, match, tag) {
+  const post = (path, body, cookie = '') => fetch(origin + '/api/admin/' + path, {
+    method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body)
+  })
+  const login = await post('login', { password: 'fixture-only' })
+  const cookie = login.headers.get('set-cookie').split(';')[0]
+  const sectors = match.sectors.map((s, i) => i ? s : { ...s, y: 0.100864, challenge: {
+    id: 'flag', clue: 'Encontra a bandeira', hint: 'Mais perto do centro',
+    revision: [match.tilesBaseUrl,match.imageWidth,match.imageHeight].join('|'),
+    left: .45, right: .55, top: .1, bottom: .28
+  } })
+  const rotated = await post('matches', { ...match, slug: 'next-match', matchDate: '2026-03-05T19:30:25.000Z', sectors, seoTitle: 'New default', isFeatured: true }, cookie)
+  assert.equal(rotated.status, 201)
+  await page.goto(origin + '/next-match?tag=missing')
+  await page.waitForFunction(() => window.metrics.some(e => e.name === 'panorama_ready'))
+  await page.getByText('Desafio Tricolor', { exact: true }).click()
+  await page.getByText('Pular', { exact: true }).click()
+  await page.getByText('Desafio Tricolor', { exact: true }).click()
+  await page.mouse.click(180, 400)
+  await page.getByLabel('Pin do desafio').waitFor()
+  await page.getByText('Confirmar pin').click()
+  await page.getByText('Mais perto do centro').waitFor()
+  await page.mouse.click(720, 450)
+  await page.getByText('Confirmar pin').click()
+  await page.getByText('Desafio concluído', { exact: true }).waitFor()
+  assert.equal(await page.locator('form[data-megafoto-overlay]').count(), 0)
+  await page.getByText(/OUTROS JOGOS/).click()
+  await page.getByLabel('Filtrar jogos').fill(match.venue)
+  assert.equal(await page.locator('a[href="/jogo-principal"]').count(), 1)
+  const legacy = origin + '/?tag=' + tag.id
+  const html = await (await fetch(legacy)).text()
+  assert.match(html, /og:title/)
+  assert.doesNotMatch(html, /<title>New default/)
+  await page.goto(legacy)
+  await page.getByLabel('Fechar marcação').waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByText('Encontrar um amigo', { exact: true }).last().click()
+  await page.getByText('CANCELAR', { exact: true }).click()
+  const stories = page.getByText('Histórias da arquibancada', { exact: true })
+  await page.route('**/api/stories', route => route.fulfill({ status: 503, json: {} }), { times: 1 })
+  await stories.click()
+  await page.getByText('Tentar novamente', { exact: true }).click()
+  await page.getByText('Ainda não há histórias neste jogo.').waitFor()
+  await page.getByLabel('Buscar torcedor na foto').click()
+  await page.getByPlaceholder('Buscar por nome ou recado...').fill('Fixture')
+  await page.getByText('Fixture', { exact: true }).first().waitFor()
+  await page.getByLabel('Fechar busca').click()
+  assert.equal(await page.getByLabel('Buscar torcedor na foto').count(), 0)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.getByLabel('Abrir marcação de Fixture', { exact: true }).first().click()
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText: async url => { window.copied = url } }, configurable: true
+  }))
+  const copy = page.getByText('COPIAR LINK', { exact: true })
+  await copy.click()
+  const url = await page.evaluate(() => window.copied)
+  assert.equal(url, origin + '/' + match.slug + '?tag=' + tag.id)
+  await page.context().clearCookies()
+  await page.goto(url)
+  await page.getByLabel('Fechar marcação').waitFor()
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }))
+  await copy.click()
+  assert.equal(await page.getByLabel('Link da marcação').inputValue(), url)
+  await page.goto(origin + '/' + match.slug + '?tag=' + crypto.randomUUID())
+  await page.waitForFunction(() => window.metrics.some(e => e.name === 'panorama_ready'))
+  await page.waitForTimeout(500)
+  assert.equal(await page.getByLabel('Fechar marcação').count(), 0)
+}

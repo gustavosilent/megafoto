@@ -28,6 +28,7 @@ function parseSectors(raw: string): MatchSector[] {
         .filter((s) => s && typeof s.label === 'string' && typeof s.x === 'number' && typeof s.y === 'number')
         .map((s, idx) => ({
           id: String(s.id || `sector-${idx + 1}`),
+          challenge: s.challenge, challenges: s.challenges, region: s.region,
           label: String(s.label).trim(),
           shortLabel: String(s.shortLabel || s.label).trim(),
           x: Number(s.x),
@@ -116,6 +117,7 @@ export async function listMatchSummaries(options: { publishedOnly?: boolean } = 
     return configs.map((m) => ({
       id: m.id,
       slug: m.slug,
+    thumbnail: m.previewImageUrl,
       title: m.title,
       homeTeam: m.homeTeam,
       homeScore: m.homeScore,
@@ -135,6 +137,7 @@ export async function listMatchSummaries(options: { publishedOnly?: boolean } = 
   return configs.map((m) => ({
     id: m.id,
     slug: m.slug,
+    thumbnail: m.previewImageUrl,
     title: m.title,
     homeTeam: m.homeTeam,
     homeScore: m.homeScore,

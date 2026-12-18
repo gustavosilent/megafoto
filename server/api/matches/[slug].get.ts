@@ -1,3 +1,4 @@
+import { publicMatch } from '~/shared/navigation'
 import { isValidMatchSlug, resolveMatchTexts } from '~/shared/defaults'
 import {
   getDataSource,
@@ -26,7 +27,7 @@ export default defineEventHandler(async (event): Promise<MatchPayloadResponse> =
 
   const stats = await getPlatformStats(match.id)
   return {
-    match,
+    match: publicMatch(match),
     dictionary: siteCfg.dictionary,
     resolved: resolveMatchTexts(siteCfg.dictionary, match),
     stats,

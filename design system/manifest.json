@@ -1,0 +1,67 @@
+{
+  "manifestVersion": 3,
+  "name": "GRÊMIO 360°",
+  "namespace": "Gremio360",
+  "files": [
+    "components/Button/README.md",
+    "components/Header/README.md",
+    "components/HudReadout/README.md",
+    "components/LiveBadge/README.md",
+    "components/Scoreboard/README.md",
+    "components/SectorNav/README.md",
+    "components/StatCounter/README.md",
+    "components/Toggle/README.md",
+    "components/ZoomControl/README.md",
+    "components/bundle.css",
+    "tokens.css"
+  ],
+  "libraries": [],
+  "components": [
+    {
+      "name": "Button",
+      "group": "Ações",
+      "summary": "Botão de ação do HUD: primário em celeste para a ação central, secundário neutro para o resto."
+    },
+    {
+      "name": "Header",
+      "group": "Navegação",
+      "summary": "Faixa superior do HUD com a marca GRÊMIO 360°, os logos dos patrocinadores e a linha do evento."
+    },
+    {
+      "name": "HudReadout",
+      "group": "Visualizador",
+      "summary": "Leitura de instrumento do visualizador: nível de zoom da câmera e coordenadas normalizadas."
+    },
+    {
+      "name": "LiveBadge",
+      "group": "Jogo",
+      "summary": "Indicador AO VIVO: ponto pulsante e a palavra, em live."
+    },
+    {
+      "name": "Scoreboard",
+      "group": "Jogo",
+      "summary": "Placar compacto do jogo fotografado: siglas, gols e o minuto do clique."
+    },
+    {
+      "name": "SectorNav",
+      "group": "Navegação",
+      "summary": "Barra de setores da arquibancada na base da tela, com setas ‹ › e o setor atual destacado."
+    },
+    {
+      "name": "StatCounter",
+      "group": "Jogo",
+      "summary": "Contador de engajamento do jogo: rótulo curto com dois-pontos e o valor embaixo."
+    },
+    {
+      "name": "Toggle",
+      "group": "Ações",
+      "summary": "Chip liga/desliga para camadas do visualizador, como PINS (marcações dos torcedores) e FOCO."
+    },
+    {
+      "name": "ZoomControl",
+      "group": "Visualizador",
+      "summary": "Par vertical de botões + e − para aproximar e afastar a foto gigapixel."
+    }
+  ],
+  "assetGroups": []
+}

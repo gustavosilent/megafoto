@@ -77,143 +77,173 @@ function startTaggingFromSearch(): void {
   setPlacementMode(true)
 }
 
+function clearFilters(): void {
+  query.value = ''
+  selectedSector.value = 'ALL'
+  searchInputEl.value?.focus()
+}
+
 function closeSearch(): void {
   setSearchOpen(false)
 }
 </script>
 
 <template>
-  <div
-    v-if="isSearchOpen"
-    class="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md sm:p-4"
-    @click="closeSearch"
-  >
-    <section
-      class="flex max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-white/15 bg-[rgba(18,20,24,0.96)] font-ui shadow-2xl backdrop-blur-2xl"
-      @click.stop
+  <Teleport to="body">
+    <G3Dialog
+      v-if="isSearchOpen"
+      layout="drawer-left"
+      aria-label="Encontrar torcedor"
+      @cancel.prevent="closeSearch"
+      @click.self="closeSearch"
     >
-      <!-- Header -->
-      <div class="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-3.5 sm:px-5">
-        <div>
-          <p class="font-mono text-[10px] uppercase tracking-widest text-[#009FE3]">
-            TORCIDA NA FOTO • {{ tags.length }} MARCAÇÕES
-          </p>
-          <h3 class="font-condensed text-2xl font-extrabold uppercase leading-tight tracking-normal text-white">
-            ENCONTRAR TORCEDOR
-          </h3>
-        </div>
-        <button
-          type="button"
-          aria-label="Fechar busca"
-          class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/5 text-lg text-white/70 transition-colors hover:bg-white/15 hover:text-white"
-          @click="closeSearch"
-        >
-          ×
-        </button>
-      </div>
-
-      <!-- Search input + Sector filter -->
-      <div class="space-y-3 border-b border-white/10 px-4 py-3 sm:px-5">
-        <div class="relative">
-          <svg
-            class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/45"
-            viewBox="0 0 20 20"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            aria-hidden="true"
-          >
-            <circle cx="9" cy="9" r="6" />
-            <path d="M14 14l4 4" stroke-linecap="round" />
-          </svg>
-          <input
-            ref="searchInputEl"
-            v-model="query"
-            type="search"
-            placeholder="Buscar por nome ou recado..."
-            class="w-full rounded-xl border border-white/15 bg-black/55 py-2.5 pl-9 pr-3 text-sm text-white placeholder-white/35 focus:border-[#009FE3] focus:outline-none"
-          />
-        </div>
-
-        <!-- Compact Sector Leaderboard / Filter chips -->
-        <div class="flex flex-wrap gap-1.5">
-          <button
+      <section
+        class="g3-drawer-panel flex w-full flex-col overflow-hidden font-ui sm:w-[min(420px,92vw)]"
+        @click.stop
+      >
+        <div class="g3-drawer-handle mx-auto mt-2.5 mb-1 shrink-0" aria-hidden="true" />
+        <!-- Header -->
+        <header class="g3-drawer-header flex shrink-0 items-center justify-between gap-2 px-4 pt-3 pb-3.5 sm:px-5 sm:pt-4">
+          <div class="min-w-0">
+            <p class="font-mono text-[10px] uppercase tracking-widest text-accent">
+              TORCIDA NA FOTO • {{ tags.length }} MARCAÇÕES
+            </p>
+            <h3 class="mt-0.5 font-condensed text-2xl font-extrabold uppercase leading-tight tracking-normal text-[var(--ink)]">
+              ENCONTRAR TORCEDOR
+            </h3>
+          </div>
+          <G3Button
+            variant="quiet"
             type="button"
-            class="rounded-lg border px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-wider transition-colors"
-            :class="
-              selectedSector === 'ALL'
-                ? 'border-[#009FE3] bg-[#009FE3] font-bold text-black'
-                : 'border-white/15 bg-white/5 text-white/70 hover:text-white'
-            "
-            @click="selectedSector = 'ALL'"
+            aria-label="Fechar busca"
+            class="g3-close"
+            @click="closeSearch"
           >
-            TODOS ({{ tags.length }})
-          </button>
-          <button
-            v-for="row in sectorLeaderboard"
-            :key="row.sector"
-            type="button"
-            class="relative overflow-hidden rounded-lg border px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-wider transition-colors"
-            :class="
-              selectedSector === row.sector
-                ? 'border-[#009FE3] bg-[#009FE3] font-bold text-black'
-                : 'border-white/15 bg-white/5 text-white/75 hover:border-white/30 hover:text-white'
-            "
-            @click="selectedSector = row.sector"
-          >
-            <span
-              v-if="selectedSector !== row.sector && row.count > 0"
-              class="pointer-events-none absolute inset-y-0 left-0 bg-[#009FE3]/15"
-              :style="{ width: `${row.pct}%` }"
+            ×
+          </G3Button>
+        </header>
+
+        <!-- Search input + Sector filter strip -->
+        <div class="shrink-0 space-y-2.5 border-b border-[var(--line)] px-4 py-3 sm:px-5">
+          <div class="relative">
+            <G3Icon
+              name="search"
+              class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
             />
-            <span class="relative">{{ row.sector.replace(/^SETOR\s+/i, '') }} ({{ row.count }})</span>
-          </button>
-        </div>
-      </div>
+            <input
+              ref="searchInputEl"
+              v-model="query"
+              type="search"
+              placeholder="Buscar por nome ou recado..."
+              class="w-full py-2.5 pl-9 pr-3 text-sm text-[var(--ink)] placeholder-white/35"
+            />
+          </div>
 
-      <!-- Results list -->
-      <div class="flex-1 overflow-y-auto px-3 py-2.5 sm:px-4">
-        <div v-if="filteredTags.length === 0" class="py-8 text-center">
-          <p class="font-mono text-xs uppercase tracking-wider text-white/55">
-            Nenhum torcedor encontrado.
-          </p>
-          <button
-            type="button"
-            class="mt-3 rounded-lg bg-[#009FE3] px-4 py-2 font-condensed text-sm font-bold uppercase tracking-wide text-black transition-colors hover:bg-white"
-            @click="startTaggingFromSearch"
-          >
-            MARCAR MINHA PRESENÇA
-          </button>
-        </div>
-
-        <ul v-else class="space-y-1.5">
-          <li v-for="tag in filteredTags" :key="tag.id">
-            <button
+          <!-- Horizontal scrollable sector strip -->
+          <div class="g3-chip-strip flex items-center gap-1.5 pb-0.5" role="group" aria-label="Filtrar por setor">
+            <G3Button
+              variant="quiet"
               type="button"
-              class="flex w-full items-start justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-left transition-colors hover:border-[#009FE3]/60 hover:bg-[#009FE3]/10"
-              @click="selectFan(tag)"
+              class="min-h-9 shrink-0 whitespace-nowrap rounded-sm border px-2.5 py-1.5 font-mono text-[11px] uppercase tracking-wider transition-colors"
+              :class="
+                selectedSector === 'ALL'
+                  ? 'border-[var(--celeste)] bg-[var(--celeste)] font-bold text-[var(--on-celeste)]'
+                  : 'border-[var(--line-strong)] bg-[var(--surface-raised)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+              "
+              @click="selectedSector = 'ALL'"
             >
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-2">
-                  <span
-                    class="inline-block h-2 w-2 shrink-0 rounded-full"
-                    :class="tag.is_owner ? 'bg-[#F5C542]' : 'bg-[#009FE3]'"
-                  />
-                  <span class="truncate font-condensed text-base font-bold uppercase tracking-normal text-white">
-                    {{ tag.name }}
-                  </span>
+              TODOS ({{ tags.length }})
+            </G3Button>
+            <G3Button
+              v-for="row in sectorLeaderboard"
+              :key="row.sector"
+              variant="quiet"
+              type="button"
+              class="relative min-h-9 shrink-0 overflow-hidden whitespace-nowrap rounded-sm border px-2.5 py-1.5 font-mono text-[11px] uppercase tracking-wider transition-colors"
+              :class="
+                selectedSector === row.sector
+                  ? 'border-[var(--celeste)] bg-[var(--celeste)] font-bold text-[var(--on-celeste)]'
+                  : 'border-[var(--line-strong)] bg-[var(--surface-raised)] text-[var(--ink-muted)] hover:border-[var(--ink-muted)] hover:text-[var(--ink)]'
+              "
+              @click="selectedSector = row.sector"
+            >
+              <span
+                v-if="selectedSector !== row.sector && row.count > 0"
+                class="pointer-events-none absolute inset-y-0 left-0 bg-[var(--celeste)]/15"
+                :style="{ width: `${row.pct}%` }"
+              />
+              <span class="relative">{{ row.sector.replace(/^SETOR\s+/i, '') }} ({{ row.count }})</span>
+            </G3Button>
+          </div>
+
+          <div
+            v-if="query.trim() || selectedSector !== 'ALL'"
+            class="flex items-center justify-between gap-2 font-mono text-[11px] uppercase tracking-wider text-[var(--ink-muted)]"
+          >
+            <span>{{ filteredTags.length }} {{ filteredTags.length === 1 ? 'resultado' : 'resultados' }}</span>
+            <G3Button
+              variant="quiet"
+              type="button"
+              class="px-2 py-1 text-[11px] uppercase text-accent hover:underline"
+              @click="clearFilters"
+            >
+              Limpar filtros
+            </G3Button>
+          </div>
+        </div>
+
+        <!-- Results list -->
+        <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-4">
+          <div v-if="filteredTags.length === 0" class="g3-card-section py-8 px-4 text-center">
+            <p class="font-mono text-xs uppercase tracking-wider text-[var(--ink-muted)]">
+              Nenhum torcedor encontrado.
+            </p>
+            <G3Button
+              variant="primary"
+              type="button"
+              class="mt-4"
+              @click="startTaggingFromSearch"
+            >
+              MARCAR MINHA PRESENÇA
+            </G3Button>
+          </div>
+
+          <ul v-else class="space-y-2">
+            <li v-for="tag in filteredTags" :key="tag.id">
+              <G3Button
+                variant="quiet"
+                type="button"
+                class="flex min-h-11 w-full items-start justify-between gap-3 rounded-sm border border-[var(--line)] bg-[var(--bg)] px-3.5 py-2.5 text-left transition-colors hover:border-[var(--celeste-light)] hover:bg-[var(--surface-raised)]"
+                @click="selectFan(tag)"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    <span
+                      class="inline-block h-2 w-2 shrink-0 rounded-full"
+                      :class="tag.is_owner ? 'bg-[#F5C542]' : 'bg-[var(--celeste-light)]'"
+                    />
+                    <span class="truncate font-condensed text-base font-bold uppercase tracking-normal text-[var(--ink)]">
+                      {{ tag.name }}
+                    </span>
+                    <span
+                      v-if="tag.is_owner"
+                      class="shrink-0 font-mono text-[10px] uppercase tracking-wider text-[#F5C542]"
+                    >
+                      SUA
+                    </span>
+                  </div>
+                  <p v-if="tag.comment" class="mt-0.5 line-clamp-1 text-xs italic text-[var(--ink-muted)]">
+                    “{{ tag.comment }}”
+                  </p>
                 </div>
-                <p class="mt-0.5 line-clamp-1 text-xs italic text-white/65">
-                  “{{ tag.comment }}”
-                </p>
-              </div>
-              <span class="shrink-0 rounded border border-white/10 bg-black/40 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-[#009FE3]">
-                {{ tag.sector.replace(/^SETOR\s+/i, '') }}
-              </span>
-            </button>
-          </li>
-        </ul>
-      </div>
-    </section>
-  </div>
+                <span class="shrink-0 rounded-sm border border-[var(--line)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-accent">
+                  [ {{ tag.sector.replace(/^SETOR\s+/i, '') }} ]
+                </span>
+              </G3Button>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </G3Dialog>
+  </Teleport>
 </template>

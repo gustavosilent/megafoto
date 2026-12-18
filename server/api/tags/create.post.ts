@@ -1,3 +1,4 @@
+import { claimInvitation } from '../../utils/invitations'
 import { and, eq } from 'drizzle-orm'
 import { tags } from '../../database/schema'
 import { getDb, isDatabaseConfigured } from '../../utils/db'
@@ -33,7 +34,7 @@ export default defineEventHandler(async (event): Promise<CreateTagApiResponse> =
   const cleanSector = sanitizePlainText(parsed.data.sector)
   const cleanComment = sanitizePlainText(parsed.data.comment)
 
-  if (!cleanName || !cleanSector || !cleanComment) {
+  if (!cleanName || !cleanSector) {
     throw createError({ statusCode: 400, statusMessage: 'Validation Error' })
   }
 
@@ -47,6 +48,14 @@ export default defineEventHandler(async (event): Promise<CreateTagApiResponse> =
   }
 
   const ownerToken = getOrCreateOwnerToken(event)
+  if (parsed.data.invitation) {
+    const result = await claimInvitation(parsed.data.invitation, ownerToken, {
+      matchId: match.id, x: parsed.data.x, y: parsed.data.y,
+      name: cleanName, sector: cleanSector, comment: cleanComment
+    })
+    setResponseStatus(event, result.created ? 201 : 200)
+    return { tag: result.tag, source: getDb() ? 'database' : 'local' }
+  }
   const db = getDb()
 
   if (db) {
@@ -77,10 +86,11 @@ export default defineEventHandler(async (event): Promise<CreateTagApiResponse> =
         comment: cleanComment,
         owner_token: ownerToken
       })
+      .onConflictDoNothing()
       .returning()
 
     if (!inserted) {
-      throw createError({ statusCode: 500, statusMessage: 'Falha ao salvar marcação.' })
+      throw createError({ statusCode: 409, statusMessage: 'Conflict' })
     }
 
     const mapped: FanTag = {

@@ -27,7 +27,7 @@ export default defineEventHandler(async (event): Promise<UpdateTagApiResponse> =
   const cleanName = sanitizePlainText(parsed.data.name)
   const cleanSector = sanitizePlainText(parsed.data.sector)
   const cleanComment = sanitizePlainText(parsed.data.comment)
-  if (!cleanName || !cleanSector || !cleanComment) {
+  if (!cleanName || !cleanSector) {
     throw createError({ statusCode: 400, statusMessage: 'Validation Error' })
   }
 
@@ -57,7 +57,7 @@ export default defineEventHandler(async (event): Promise<UpdateTagApiResponse> =
 
     const [updated] = await db
       .update(tags)
-      .set({ name: cleanName, sector: cleanSector, comment: cleanComment })
+      .set({ story: null, name: cleanName, sector: cleanSector, comment: cleanComment })
       .where(eq(tags.id, id))
       .returning()
 

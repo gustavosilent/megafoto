@@ -47,6 +47,8 @@ export default defineEventHandler(async (event): Promise<AdminOverviewResponse> 
     const baseSelect = db
       .select({
         id: tags.id,
+        story: tags.story,
+        reported: tags.reported,
         match_id: tags.match_id,
         x: tags.x,
         y: tags.y,
@@ -63,13 +65,15 @@ export default defineEventHandler(async (event): Promise<AdminOverviewResponse> 
     const filteredSelect = conditions.length > 0 ? baseSelect.where(and(...conditions)) : baseSelect
 
     const [rows, totalTagRows, globalStatsRows] = await Promise.all([
-      filteredSelect.orderBy(desc(tags.created_at)).limit(1000),
+      filteredSelect.orderBy(desc(tags.reported), desc(tags.created_at)).limit(1000),
       db.select({ value: count() }).from(tags),
       db.select({ visitors: siteStats.visitors }).from(siteStats).where(eq(siteStats.key, 'global')).limit(1)
     ])
 
     const mappedTags: FanTag[] = rows.map((row) => ({
       id: row.id,
+      story: row.story,
+      reported: row.reported,
       match_id: row.match_id,
       x: row.x,
       y: row.y,
@@ -105,6 +109,7 @@ export default defineEventHandler(async (event): Promise<AdminOverviewResponse> 
   const filteredLocalTags = queryLocalTags({
     matchId: matchId || undefined,
     q: q || undefined,
+    includeReports: true,
     limit: 1000
   })
   const globalVisitors = matchSummaries.reduce((acc, m) => acc + m.matchVisitors, 0)

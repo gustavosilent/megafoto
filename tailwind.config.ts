@@ -13,16 +13,17 @@ export default <Partial<Config>>{
     extend: {
       colors: {
         glass: 'rgba(5, 5, 5, 0.7)',
-        surface: '#050505',
-        ink: '#F8F9FA',
-        gremio: '#009FE3'
+        surface: 'var(--surface)',
+        ink: 'var(--ink)',
+        gremio: 'var(--celeste)',
+        accent: 'var(--celeste-light)'
       },
       fontFamily: {
-        display: ['"Archivo Black"', 'sans-serif'],
-        ui: ['"Inter"', '"Geist"', '"Helvetica Neue"', 'sans-serif'],
-        sans: ['"Inter"', '"Geist"', '"Helvetica Neue"', 'sans-serif'],
-        condensed: ['"Archivo"', '"Archivo Narrow"', 'sans-serif'],
-        mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace']
+        display: ['var(--font-display)'],
+        ui: ['var(--font-sans)'],
+        sans: ['var(--font-sans)'],
+        condensed: ['var(--font-display)'],
+        mono: ['var(--font-mono)']
       }
     }
   }

@@ -1,12 +1,14 @@
 declare global {
   interface Window {
+    megafotoAnalyticsConsent?: boolean
     dataLayer?: unknown[]
     gtag?: (...args: unknown[]) => void
   }
 }
 
 export default defineNuxtPlugin(() => {
-  if (!import.meta.client) return
+  if (!import.meta.client || window.megafotoAnalyticsConsent !== true) return
+  if (location.search || location.hash || location.pathname.startsWith('/admin')) return
 
   const runtimeConfig = useRuntimeConfig()
   const measurementId = String(runtimeConfig.public.gaMeasurementId || '').trim()
@@ -26,6 +28,9 @@ export default defineNuxtPlugin(() => {
     window.dataLayer.push({ 'gtm.start': Date.now(), event: 'gtm.js' })
   } else {
     window.gtag('config', measurementId, {
+      page_location: location.origin + '/',
+      page_referrer: '',
+      page_title: 'GREMIO360',
       send_page_view: false,
       anonymize_ip: true
     })
@@ -43,19 +48,15 @@ export default defineNuxtPlugin(() => {
   }
 
   function sendPageView(path: string): void {
-    if (path.startsWith('/admin') || !window.gtag) return
-    window.setTimeout(() => {
+    if (path.startsWith('/admin') || !window.megafotoAnalyticsConsent) return
+    try {
       window.gtag?.('event', 'page_view', {
-        page_path: path,
-        page_location: window.location.href,
-        page_title: document.title
+        page_path: '/', page_location: location.origin + '/', page_referrer: '', page_title: 'GREMIO360'
       })
-    }, 0)
+    } catch { /* Optional integration. */ }
   }
 
   const router = useRouter()
-  sendPageView(router.currentRoute.value.fullPath)
-  router.afterEach((to) => {
-    sendPageView(to.fullPath)
-  })
+  sendPageView(router.currentRoute.value.path)
+  router.afterEach(to => sendPageView(to.path))
 })
