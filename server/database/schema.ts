@@ -68,11 +68,15 @@ export const tags = pgTable(
     sector: text('sector').notNull(),
     comment: text('comment').notNull(),
     owner_token: text('owner_token'),
+    story: text('story'),
+    passport: text('passport_digest'),
+    reported: boolean('reported').notNull().default(false),
     created_at: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   (table) => [
     index('tags_match_created_idx').on(table.match_id, table.created_at),
     index('tags_match_xy_idx').on(table.match_id, table.x, table.y),
+    uniqueIndex('tags_one_owner_idx').on(table.match_id, table.owner_token),
     index('tags_match_owner_idx').on(table.match_id, table.owner_token),
     index('tags_created_at_idx').on(table.created_at)
   ]
@@ -95,3 +99,26 @@ export type NewMatchRecord = typeof matches.$inferInsert
 export type TagRecord = typeof tags.$inferSelect
 export type NewTagRecord = typeof tags.$inferInsert
 export type SiteStatsRecord = typeof siteStats.$inferSelect
+
+export const invitations = pgTable('invitations', {
+  digest: text('digest').primaryKey(),
+  matchId: uuid('match_id').notNull().references(() => matches.id, { onDelete: 'cascade' }),
+  sender: text('sender').notNull(),
+  x: real('x').notNull(),
+  y: real('y').notNull(),
+  state: text('state').notNull(),
+  expires: integer('expires').notNull(),
+  tagId: uuid('tag_id').references(() => tags.id, { onDelete: 'set null' })
+})
+
+export const reactions = pgTable('story_reactions', {
+  tagId: uuid('tag_id').notNull().references(() => tags.id, { onDelete: 'cascade' }),
+  actor: text('actor').notNull()
+}, table => [uniqueIndex('story_actor_idx').on(table.tagId, table.actor)])
+
+export const challengeBadges = pgTable('challenge_badges', {
+  matchId: uuid('match_id').notNull().references(() => matches.id, { onDelete: 'cascade' }),
+  revision: text('revision').notNull(),
+  challengeId: text('challenge_id').notNull(),
+  owner: text('owner_digest').notNull()
+}, table => [uniqueIndex('challenge_badge_idx').on(table.matchId, table.revision, table.owner, table.challengeId)])

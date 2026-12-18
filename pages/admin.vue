@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { DEFAULT_MATCH_SECTORS, DEFAULT_PLATFORM_DICTIONARY, normalizeSlug } from '~/shared/defaults'
 import type {
+  Challenge,
   AdminOverviewResponse,
   FanTag,
   MatchConfig,
@@ -62,6 +63,7 @@ const sponsorSlots = computed(() => [
   { key: 'sponsor2' as const, label: 'PATROCINADOR 2', slot: dictionaryForm.sponsor2 }
 ])
 
+const challenges = ref<Challenge[]>([])
 const editingMatchId = ref<string | null>(null)
 const showMatchForm = ref(false)
 const slugManuallyEdited = ref(false)
@@ -95,7 +97,7 @@ const matchForm = reactive<{
 }>({
   slug: '',
   title: '',
-  matchDate: new Date().toISOString().slice(0, 16),
+  matchDate: localMatchTime(new Date()),
   isPublished: true,
   isFeatured: false,
   tilesBaseUrl: '/tiles',
@@ -103,7 +105,7 @@ const matchForm = reactive<{
   imageWidth: 16384,
   imageHeight: 6256,
   tileSize: 256,
-  wrapHorizontal: true,
+  wrapHorizontal: false,
   homeTeam: 'GRE',
   homeScore: '0',
   awayTeam: 'ADV',
@@ -252,7 +254,7 @@ function exportSubscribersCsv(): void {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = `megafoto-inscritos-${new Date().toISOString().slice(0, 10)}.csv`
+  link.download = `gremio360-inscritos-${new Date().toISOString().slice(0, 10)}.csv`
   link.click()
   URL.revokeObjectURL(url)
   notify(`CSV exportado (${filteredSubscribers.value.length} inscritos).`)
@@ -301,6 +303,24 @@ function formatSubscriberDate(iso: string): string {
 }
 
 // ---- Tag Moderation (Search, Filter, Inline Edit, Delete) ----
+async function dismissReport(tag: FanTag) {
+  try {
+    await $fetch('/api/admin/tags/' + tag.id + '/report', { method: 'DELETE' })
+    tag.reported = false
+    notify('Denúncia ignorada. A marcação foi mantida.')
+  } catch {
+    notify('Não foi possível ignorar a denúncia.')
+  }
+}
+
+async function moderateStory(tag: FanTag, category: string) {
+  try {
+    await $fetch('/api/stories', { method: 'POST', body: { id: tag.id, action: category ? 'approve' : 'reject', category: category || undefined } })
+    tag.story = category || null
+    notify('História atualizada.')
+  } catch { notify('Não foi possível atualizar a história.') }
+}
+
 function startEditTag(tag: FanTag): void {
   editingTagId.value = tag.id
   tagEditForm.name = tag.name
@@ -351,12 +371,13 @@ async function deleteTag(id: string): Promise<void> {
 
 // ---- Match CRUD (Multi-Match + R2 URL + Dimensions in DB + Per-Match Texts) ----
 function resetMatchFormForNew(): void {
+  challenges.value = []
   editingMatchId.value = null
   slugManuallyEdited.value = false
   Object.assign(matchForm, {
     slug: '',
     title: '',
-    matchDate: new Date().toISOString().slice(0, 16),
+    matchDate: localMatchTime(new Date()),
     isPublished: true,
     isFeatured: false,
     tilesBaseUrl: 'https://',
@@ -364,7 +385,7 @@ function resetMatchFormForNew(): void {
     imageWidth: 16384,
     imageHeight: 6256,
     tileSize: 256,
-    wrapHorizontal: true,
+    wrapHorizontal: false,
     homeTeam: 'GRE',
     homeScore: '0',
     awayTeam: 'ADV',
@@ -383,13 +404,26 @@ function resetMatchFormForNew(): void {
   showMatchForm.value = true
 }
 
+function localMatchTime(date: Date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
+
+async function editChallenges(match: MatchConfig) {
+  openEditMatch(match)
+  await nextTick()
+  document.getElementById('match-challenges')?.focus()
+}
+
 function openEditMatch(match: MatchConfig): void {
+  challenges.value = match.sectors.flatMap(s => [
+    ...(s.challenge ? [s.challenge] : []), ...(s.challenges || [])
+  ]).map(t => ({ ...t, published: t.published !== false }))
   editingMatchId.value = match.id
   slugManuallyEdited.value = true
   Object.assign(matchForm, {
     slug: match.slug,
     title: match.title,
-    matchDate: match.matchDate ? match.matchDate.slice(0, 16) : '',
+    matchDate: match.matchDate ? localMatchTime(new Date(match.matchDate)) : '',
     isPublished: match.isPublished,
     isFeatured: match.isFeatured,
     tilesBaseUrl: match.tilesBaseUrl,
@@ -442,10 +476,12 @@ async function saveMatch(): Promise<void> {
   if (isSavingMatch.value) return
   isSavingMatch.value = true
   try {
+    const originalDate = matchesList.value.find(m => m.id === editingMatchId.value)?.matchDate
+    const unchangedDate = originalDate && localMatchTime(new Date(originalDate)) === matchForm.matchDate
     const body = {
       slug: normalizeSlug(matchForm.slug || matchForm.title),
       title: matchForm.title.trim(),
-      matchDate: matchForm.matchDate ? new Date(matchForm.matchDate).toISOString() : null,
+      matchDate: unchangedDate ? originalDate : matchForm.matchDate ? new Date(matchForm.matchDate).toISOString() : null,
       isPublished: matchForm.isPublished,
       isFeatured: matchForm.isFeatured,
       tilesBaseUrl: matchForm.tilesBaseUrl.trim(),
@@ -467,7 +503,9 @@ async function saveMatch(): Promise<void> {
       posterVenue: matchForm.posterVenue.trim() || null,
       seoTitle: matchForm.seoTitle.trim() || null,
       seoDescription: matchForm.seoDescription.trim() || null,
-      sectors: matchForm.sectors.map((s) => ({
+      sectors: matchForm.sectors.map((s, index) => ({
+        challenges: index === 0 ? challenges.value : undefined,
+        region: s.region,
         id: s.id.trim() || normalizeSlug(s.label),
         label: s.label.trim(),
         shortLabel: s.shortLabel.trim() || s.label.trim(),
@@ -602,13 +640,13 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="h-[100dvh] w-screen overflow-y-auto bg-[#050505] font-ui text-[#F8F9FA]">
+  <div class="g3-admin h-[100dvh] w-screen overflow-y-auto bg-[#050505] font-ui text-[#F8F9FA]">
     <header class="sticky top-0 z-30 border-b border-white/10 bg-black/80 backdrop-blur-xl">
       <div class="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
         <div class="flex items-center gap-3">
-          <span class="h-2.5 w-2.5 rounded-full bg-[#009FE3] shadow-[0_0_10px_rgba(0,159,227,0.9)]" />
+          <span class="h-2.5 w-2.5 rounded-full bg-gremio shadow-[0_0_10px_rgba(0,159,227,0.9)]" />
           <div>
-            <p class="font-mono text-[10px] uppercase tracking-widest text-[#009FE3]">
+            <p class="font-mono text-[10px] uppercase tracking-widest text-accent">
               {{ dictionaryForm.adminBrand }}
             </p>
             <h1 class="font-condensed text-2xl font-extrabold uppercase leading-none text-white">
@@ -620,25 +658,24 @@ onMounted(async () => {
         <div class="flex items-center gap-2">
           <NuxtLink
             to="/"
-            class="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider text-white/80 transition-colors hover:border-[#009FE3] hover:text-white"
+            class="rounded-sm border border-white/15 bg-white/5 px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider text-white/80 transition-colors hover:border-gremio hover:text-white"
           >
             VER SITE ↗
           </NuxtLink>
-          <button
+          <G3Button variant="danger"
             v-if="authenticated"
             type="button"
-            class="rounded-lg border border-red-400/30 bg-red-500/10 px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500/25 hover:text-white"
             @click="handleLogout"
           >
             SAIR
-          </button>
+          </G3Button>
         </div>
       </div>
     </header>
 
     <div
       v-if="statusToast"
-      class="fixed bottom-5 right-5 z-50 rounded-xl border border-[#009FE3]/40 bg-black/90 px-4 py-3 font-mono text-xs uppercase tracking-wider text-[#009FE3] shadow-2xl backdrop-blur-xl"
+      class="fixed bottom-5 right-5 z-50 rounded-sm border border-gremio/40 bg-black/90 px-4 py-3 font-mono text-xs uppercase tracking-wider text-accent shadow-2xl backdrop-blur-xl"
     >
       {{ statusToast }}
     </div>
@@ -651,15 +688,15 @@ onMounted(async () => {
       <!-- Login -->
       <section
         v-else-if="!authenticated"
-        class="mx-auto mt-12 max-w-sm rounded-2xl border border-white/15 bg-white/[0.04] p-6 shadow-2xl backdrop-blur-xl"
+        class="mx-auto mt-12 max-w-sm rounded-sm border border-white/15 bg-white/[0.04] p-6 shadow-2xl backdrop-blur-xl"
       >
-        <p class="font-mono text-[10px] uppercase tracking-widest text-[#009FE3]">ACESSO RESTRITO</p>
+        <p class="font-mono text-[10px] uppercase tracking-widest text-accent">ACESSO RESTRITO</p>
         <h2 class="mt-1 font-condensed text-3xl font-extrabold uppercase text-white">
           ENTRAR NO ADMIN
         </h2>
 
         <form class="mt-5 space-y-4" @submit.prevent="handleLogin">
-          <label class="block">
+          <G3Field class="block">
             <span class="mb-1 block font-mono text-[10px] uppercase tracking-wider text-white/60">
               Senha de Administrador
             </span>
@@ -669,52 +706,51 @@ onMounted(async () => {
               required
               autocomplete="current-password"
               placeholder="••••••••"
-              class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2.5 text-sm text-white placeholder-white/30 focus:border-[#009FE3] focus:outline-none"
+              class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2.5 text-sm text-white placeholder-white/30 focus:border-gremio focus:outline-none"
             />
-          </label>
+          </G3Field>
 
           <p v-if="loginError" class="font-mono text-xs uppercase text-red-300">
             {{ loginError }}
           </p>
 
-          <button
+          <G3Button variant="primary"
             type="submit"
-            :disabled="isLoggingIn"
-            class="w-full rounded-lg bg-[#009FE3] py-3 font-condensed text-lg font-bold uppercase tracking-wide text-black transition-colors hover:bg-white disabled:opacity-50"
+            :disabled="isLoggingIn" class="w-full"
           >
             {{ isLoggingIn ? 'ENTRANDO...' : 'ACESSAR PAINEL' }}
-          </button>
+          </G3Button>
         </form>
       </section>
 
       <!-- Dashboard -->
       <div v-else class="space-y-6">
         <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
+          <div class="rounded-sm border border-white/10 bg-white/[0.04] p-4">
             <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">VISITAS GLOBAIS</p>
             <p class="mt-1 font-condensed text-3xl font-extrabold tabular-nums text-white">
               {{ globalStats.globalVisitors.toLocaleString('pt-BR') }}
             </p>
           </div>
-          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
+          <div class="rounded-sm border border-white/10 bg-white/[0.04] p-4">
             <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">TAGS GLOBAIS</p>
-            <p class="mt-1 font-condensed text-3xl font-extrabold tabular-nums text-[#009FE3]">
+            <p class="mt-1 font-condensed text-3xl font-extrabold tabular-nums text-accent">
               {{ globalStats.globalTags.toLocaleString('pt-BR') }}
             </p>
           </div>
-          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
+          <div class="rounded-sm border border-white/10 bg-white/[0.04] p-4">
             <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">INSCRITOS</p>
             <p class="mt-1 font-condensed text-3xl font-extrabold tabular-nums text-emerald-400">
               {{ subscribersList.length.toLocaleString('pt-BR') }}
             </p>
           </div>
-          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
+          <div class="rounded-sm border border-white/10 bg-white/[0.04] p-4">
             <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">JOGOS / FOTOS</p>
             <p class="mt-1 font-condensed text-3xl font-extrabold tabular-nums text-white">
               {{ globalStats.totalMatches }}
             </p>
           </div>
-          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
+          <div class="rounded-sm border border-white/10 bg-white/[0.04] p-4">
             <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">
               PALAVRAS BLOQUEADAS
             </p>
@@ -726,66 +762,66 @@ onMounted(async () => {
 
         <!-- Abas -->
         <div class="flex flex-wrap gap-2 border-b border-white/10 pb-3">
-          <button
+          <G3Button variant="quiet"
             type="button"
-            class="rounded-lg px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
+            class="rounded-sm px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
             :class="
               activeTab === 'tags'
-                ? 'bg-[#009FE3] font-semibold text-black'
+                ? 'bg-gremio font-semibold text-black'
                 : 'border border-white/15 bg-white/5 text-white/75 hover:text-white'
             "
             @click="activeTab = 'tags'"
           >
             MARCAÇÕES ({{ globalStats.globalTags }})
-          </button>
-          <button
+          </G3Button>
+          <G3Button variant="quiet"
             type="button"
-            class="rounded-lg px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
+            class="rounded-sm px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
             :class="
               activeTab === 'matches'
-                ? 'bg-[#009FE3] font-semibold text-black'
+                ? 'bg-gremio font-semibold text-black'
                 : 'border border-white/15 bg-white/5 text-white/75 hover:text-white'
             "
             @click="activeTab = 'matches'"
           >
             JOGOS / FOTOS ({{ matchesList.length }})
-          </button>
-          <button
+          </G3Button>
+          <G3Button variant="quiet"
             type="button"
-            class="rounded-lg px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
+            class="rounded-sm px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
             :class="
               activeTab === 'subscribers'
-                ? 'bg-[#009FE3] font-semibold text-black'
+                ? 'bg-gremio font-semibold text-black'
                 : 'border border-white/15 bg-white/5 text-white/75 hover:text-white'
             "
             @click="activeTab = 'subscribers'"
           >
             INSCRITOS ({{ subscribersList.length }})
-          </button>
-          <button
+          </G3Button>
+          <G3Button variant="quiet"
             type="button"
-            class="rounded-lg px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
+            class="rounded-sm px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
             :class="
               activeTab === 'dictionary'
-                ? 'bg-[#009FE3] font-semibold text-black'
+                ? 'bg-gremio font-semibold text-black'
                 : 'border border-white/15 bg-white/5 text-white/75 hover:text-white'
             "
             @click="activeTab = 'dictionary'"
           >
             DICIONÁRIO GLOBAL
-          </button>
-          <button
+          </G3Button>
+          <G3Button variant="quiet"
             type="button"
-            class="rounded-lg px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
+            class="rounded-sm px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
             :class="
               activeTab === 'words'
-                ? 'bg-[#009FE3] font-semibold text-black'
+                ? 'bg-gremio font-semibold text-black'
                 : 'border border-white/15 bg-white/5 text-white/75 hover:text-white'
             "
             @click="activeTab = 'words'"
           >
             PALAVRAS BLOQUEADAS ({{ blockedWords.length }})
-          </button>
+          </G3Button>
         </div>
 
         <!-- Aba 1: Moderação de Marcações (Busca + Filtro por Jogo + Editar + Excluir) -->
@@ -796,11 +832,11 @@ onMounted(async () => {
                 v-model="searchQuery"
                 type="search"
                 placeholder="Buscar por nome, jogo, setor, recado ou ID..."
-                class="w-full rounded-xl border border-white/15 bg-black/50 px-4 py-2.5 text-sm text-white placeholder-white/35 focus:border-[#009FE3] focus:outline-none sm:max-w-md"
+                class="w-full rounded-sm border border-white/15 bg-black/50 px-4 py-2.5 text-sm text-white placeholder-white/35 focus:border-gremio focus:outline-none sm:max-w-md"
               />
               <select
                 v-model="filterMatchId"
-                class="rounded-xl border border-white/15 bg-[#141518] px-3.5 py-2.5 font-mono text-xs uppercase text-white focus:border-[#009FE3] focus:outline-none"
+                class="rounded-sm border border-white/15 bg-[#141518] px-3.5 py-2.5 font-mono text-xs uppercase text-white focus:border-gremio focus:outline-none"
                 @change="loadOverview"
               >
                 <option value="">TODOS OS JOGOS</option>
@@ -809,13 +845,13 @@ onMounted(async () => {
                 </option>
               </select>
             </div>
-            <button
+            <G3Button variant="quiet"
               type="button"
-              class="rounded-lg border border-white/15 bg-white/5 px-3.5 py-2 font-mono text-[11px] uppercase tracking-wider text-white/80 hover:border-[#009FE3] hover:text-white"
+              class="rounded-sm border border-white/15 bg-white/5 px-3.5 py-2 font-mono text-[11px] uppercase tracking-wider text-white/80 hover:border-gremio hover:text-white"
               @click="loadOverview"
             >
               ATUALIZAR LISTA
-            </button>
+            </G3Button>
           </div>
 
           <div
@@ -825,7 +861,7 @@ onMounted(async () => {
             CARREGANDO MARCAÇÕES...
           </div>
 
-          <div v-else class="divide-y divide-white/10 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.03]">
+          <div v-else class="divide-y divide-white/10 overflow-hidden rounded-sm border border-white/10 bg-white/[0.03]">
             <div
               v-for="tag in filteredTags"
               :key="tag.id"
@@ -836,55 +872,65 @@ onMounted(async () => {
                   <input
                     v-model="tagEditForm.name"
                     type="text"
-                    class="rounded-lg border border-white/20 bg-black/60 px-3 py-1.5 text-sm uppercase text-white focus:border-[#009FE3] focus:outline-none"
+                    class="rounded-sm border border-white/20 bg-black/60 px-3 py-1.5 text-sm uppercase text-white focus:border-gremio focus:outline-none"
                   />
                   <input
                     v-model="tagEditForm.sector"
                     type="text"
-                    class="rounded-lg border border-white/20 bg-black/60 px-3 py-1.5 text-sm uppercase text-[#009FE3] focus:border-[#009FE3] focus:outline-none"
+                    class="rounded-sm border border-white/20 bg-black/60 px-3 py-1.5 text-sm uppercase text-accent focus:border-gremio focus:outline-none"
                   />
                 </div>
                 <textarea
                   v-model="tagEditForm.comment"
                   rows="2"
-                  class="w-full rounded-lg border border-white/20 bg-black/60 px-3 py-1.5 text-sm text-white focus:border-[#009FE3] focus:outline-none"
+                  class="w-full rounded-sm border border-white/20 bg-black/60 px-3 py-1.5 text-sm text-white focus:border-gremio focus:outline-none"
                 />
                 <div class="flex gap-2">
-                  <button
+                  <G3Button variant="primary"
                     type="button"
                     :disabled="savingTagId === tag.id"
-                    class="rounded-lg bg-[#009FE3] px-4 py-1.5 font-mono text-[11px] font-bold uppercase text-black hover:bg-white"
                     @click="saveAdminTagEdit(tag.id)"
                   >
                     {{ savingTagId === tag.id ? 'SALVANDO...' : 'SALVAR' }}
-                  </button>
-                  <button
+                  </G3Button>
+                  <G3Button variant="quiet"
                     type="button"
-                    class="rounded-lg border border-white/15 bg-white/5 px-4 py-1.5 font-mono text-[11px] uppercase text-white/75"
+                    class="rounded-sm border border-white/15 bg-white/5 px-4 py-1.5 font-mono text-[11px] uppercase text-white/75"
                     @click="cancelEditTag"
                   >
                     CANCELAR
-                  </button>
+                  </G3Button>
                 </div>
               </div>
 
               <div v-else class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="font-condensed text-xl font-extrabold uppercase text-white">
-                    {{ tag.name }}
+                    <span v-if="tag.reported" class="text-amber-300">Denunciada · </span>{{ tag.name }}
                   </span>
-                  <span class="rounded bg-[#009FE3]/15 px-2 py-0.5 font-mono text-[10px] uppercase text-[#009FE3]">
+                  <span class="rounded bg-gremio/15 px-2 py-0.5 font-mono text-[10px] uppercase text-accent">
                     {{ tag.sector }}
                   </span>
                   <NuxtLink
                     v-if="tag.match_title"
                     :to="tag.match_slug ? `/${tag.match_slug}` : '/'"
-                    class="rounded border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[10px] uppercase text-white/80 hover:border-[#009FE3] hover:text-white"
+                    class="rounded border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[10px] uppercase text-white/80 hover:border-gremio hover:text-white"
                   >
                     {{ tag.match_title }} ({{ tag.match_slug }}) ↗
                   </NuxtLink>
                 </div>
                 <p class="mt-1 text-sm italic text-white/75">“{{ tag.comment }}”</p>
+                <G3Button v-if="tag.reported" type="button" class="mt-2" @click="dismissReport(tag)">
+                  Ignorar denúncia
+                </G3Button>
+                <div v-if="tag.story" class="mt-2 flex flex-wrap gap-3 text-xs">
+                  <span>{{ tag.story === 'pending' ? 'Aguardando revisão' : tag.story }}</span>
+                  <template v-if="tag.story === 'pending' && !tag.reported">
+                    <G3Button variant="quiet" v-for="category in ['Viagem', 'Família', 'Torcida']" :key="category"
+                      class="underline" @click="moderateStory(tag, category)">Aprovar · {{ category }}</G3Button>
+                  </template>
+                  <G3Button variant="quiet" class="underline" @click="moderateStory(tag, '')">Retirar história</G3Button>
+                </div>
                 <p class="mt-1 font-mono text-[10px] uppercase text-white/40">
                   ID {{ tag.id.slice(0, 8) }} • XY ({{ tag.x.toFixed(3) }}, {{ tag.y.toFixed(3) }}) •
                   {{ new Date(tag.created_at).toLocaleString('pt-BR') }}
@@ -892,22 +938,21 @@ onMounted(async () => {
               </div>
 
               <div class="flex shrink-0 gap-2">
-                <button
+                <G3Button variant="quiet"
                   v-if="editingTagId !== tag.id"
                   type="button"
-                  class="rounded-lg border border-white/15 bg-white/5 px-3.5 py-2 font-mono text-[11px] uppercase tracking-wider text-white/80 hover:border-[#009FE3] hover:text-white"
+                  class="rounded-sm border border-white/15 bg-white/5 px-3.5 py-2 font-mono text-[11px] uppercase tracking-wider text-white/80 hover:border-gremio hover:text-white"
                   @click="startEditTag(tag)"
                 >
                   EDITAR
-                </button>
-                <button
+                </G3Button>
+                <G3Button variant="danger"
                   type="button"
                   :disabled="deletingTagId === tag.id"
-                  class="rounded-lg border border-red-400/30 bg-red-500/10 px-4 py-2 font-mono text-[11px] uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500 hover:text-white disabled:opacity-50"
                   @click="deleteTag(tag.id)"
                 >
                   {{ deletingTagId === tag.id ? 'EXCLUINDO...' : 'EXCLUIR' }}
-                </button>
+                </G3Button>
               </div>
             </div>
 
@@ -932,13 +977,12 @@ onMounted(async () => {
                 textos próprios no banco.
               </p>
             </div>
-            <button
+            <G3Button variant="primary"
               type="button"
-              class="rounded-xl bg-[#009FE3] px-4 py-2.5 font-mono text-xs font-bold uppercase text-black hover:bg-white"
               @click="resetMatchFormForNew"
             >
               + NOVO JOGO / FOTO
-            </button>
+            </G3Button>
           </div>
 
           <!-- Lista de jogos -->
@@ -946,7 +990,7 @@ onMounted(async () => {
             <article
               v-for="m in matchesList"
               :key="m.id"
-              class="flex flex-col gap-3 rounded-2xl border border-white/10 bg-white/[0.03] p-4 sm:flex-row sm:items-center sm:justify-between"
+              class="flex flex-col gap-3 rounded-sm border border-white/10 bg-white/[0.03] p-4 sm:flex-row sm:items-center sm:justify-between"
             >
               <div class="min-w-0 flex-1 space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
@@ -970,7 +1014,7 @@ onMounted(async () => {
                     {{ m.isPublished ? 'PUBLICADO' : 'RASCUNHO' }}
                   </span>
                 </div>
-                <p class="font-mono text-xs text-[#009FE3]">
+                <p class="font-mono text-xs text-accent">
                   {{ m.homeTeam }} {{ m.homeScore }} × {{ m.awayScore }} {{ m.awayTeam }} [{{ m.matchMinute }}] •
                   {{ m.venue }} • /{{ m.slug }}
                 </p>
@@ -982,35 +1026,37 @@ onMounted(async () => {
               </div>
 
               <div class="flex flex-wrap gap-2">
+                <G3Button type="button" @click="editChallenges(m)">
+                  <G3Icon name="trophy" />Desafios
+                </G3Button>
                 <NuxtLink
                   :to="m.isFeatured ? '/' : `/${m.slug}`"
-                  class="rounded-lg border border-white/15 bg-white/5 px-3 py-2 font-mono text-[10px] uppercase text-white/80 hover:border-[#009FE3] hover:text-white"
+                  class="rounded-sm border border-white/15 bg-white/5 px-3 py-2 font-mono text-[10px] uppercase text-white/80 hover:border-gremio hover:text-white"
                 >
                   ABRIR ↗
                 </NuxtLink>
-                <button
+                <G3Button variant="quiet"
                   v-if="!m.isFeatured"
                   type="button"
-                  class="rounded-lg border border-[#F5C542]/35 bg-[#F5C542]/10 px-3 py-2 font-mono text-[10px] uppercase text-[#F5C542] hover:bg-[#F5C542] hover:text-black"
+                  class="rounded-sm border border-[#F5C542]/35 bg-[#F5C542]/10 px-3 py-2 font-mono text-[10px] uppercase text-[#F5C542] hover:bg-[#F5C542] hover:text-black"
                   @click="setFeaturedMatch(m.id)"
                 >
                   DEFINIR PRINCIPAL
-                </button>
-                <button
+                </G3Button>
+                <G3Button variant="quiet"
                   type="button"
-                  class="rounded-lg border border-white/15 bg-white/5 px-3 py-2 font-mono text-[10px] uppercase text-white/80 hover:border-[#009FE3] hover:text-white"
+                  class="rounded-sm border border-white/15 bg-white/5 px-3 py-2 font-mono text-[10px] uppercase text-white/80 hover:border-gremio hover:text-white"
                   @click="openEditMatch(m)"
                 >
                   EDITAR
-                </button>
-                <button
+                </G3Button>
+                <G3Button variant="danger"
                   type="button"
                   :disabled="deletingMatchId === m.id"
-                  class="rounded-lg border border-red-400/30 bg-red-500/10 px-3 py-2 font-mono text-[10px] uppercase text-red-300 hover:bg-red-500 hover:text-white disabled:opacity-50"
                   @click="removeMatch(m.id)"
                 >
                   EXCLUIR
-                </button>
+                </G3Button>
               </div>
             </article>
           </div>
@@ -1018,144 +1064,146 @@ onMounted(async () => {
           <!-- Formulário Criar / Editar Jogo -->
           <form
             v-if="showMatchForm"
-            class="space-y-4 rounded-2xl border border-[#009FE3]/40 bg-white/[0.04] p-5"
+            class="space-y-4 rounded-sm border border-gremio/40 bg-white/[0.04] p-5"
             @submit.prevent="saveMatch"
           >
             <div class="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 class="font-condensed text-2xl font-extrabold uppercase text-white">
                 {{ editingMatchId ? 'EDITAR JOGO' : 'CADASTRAR NOVO JOGO' }}
               </h3>
-              <button
+              <G3Button variant="quiet"
                 type="button"
                 class="font-mono text-xs uppercase text-white/60 hover:text-white"
                 @click="showMatchForm = false"
               >
                 FECHAR [×]
-              </button>
+              </G3Button>
             </div>
 
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label class="block">
+              <G3Field class="block">
                 <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Título do Jogo</span>
-                <input v-model="matchForm.title" type="text" required placeholder="GRÊMIO × INTERNACIONAL" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#009FE3] focus:outline-none" @input="onMatchTitleInput" />
-              </label>
+                <input v-model="matchForm.title" type="text" required placeholder="GRÊMIO × INTERNACIONAL" class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white focus:border-gremio focus:outline-none" @input="onMatchTitleInput" />
+              </G3Field>
 
-              <label class="block">
+              <G3Field class="block">
                 <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Slug da URL (/[match])</span>
-                <input v-model="matchForm.slug" type="text" required placeholder="gre-nal-445" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-[#009FE3] focus:border-[#009FE3] focus:outline-none" @input="slugManuallyEdited = true" />
-              </label>
+                <input v-model="matchForm.slug" type="text" required placeholder="gre-nal-445" class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-accent focus:border-gremio focus:outline-none" @input="slugManuallyEdited = true" />
+              </G3Field>
 
-              <label class="block sm:col-span-2">
+              <G3Field class="block sm:col-span-2">
                 <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">URL Base dos Tiles (Cloudflare R2 ou /tiles)</span>
-                <input v-model="matchForm.tilesBaseUrl" type="text" required placeholder="https://tiles.seudominio.com/gre-nal-445" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-              </label>
+                <input v-model="matchForm.tilesBaseUrl" type="text" required placeholder="https://tiles.seudominio.com/gre-nal-445" class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white focus:border-gremio focus:outline-none" />
+              </G3Field>
 
-              <label class="block sm:col-span-2">
+              <G3Field class="block sm:col-span-2">
                 <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">URL de Preview / OpenGraph (Opcional)</span>
-                <input v-model="matchForm.previewImageUrl" type="text" placeholder="https://..." class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white focus:border-[#009FE3] focus:outline-none" />
-              </label>
+                <input v-model="matchForm.previewImageUrl" type="text" placeholder="https://..." class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white focus:border-gremio focus:outline-none" />
+              </G3Field>
 
               <div class="grid grid-cols-3 gap-2 sm:col-span-2">
-                <label class="block">
+                <G3Field class="block">
                   <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Largura (px)</span>
-                  <input v-model.number="matchForm.imageWidth" type="number" min="256" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white" />
-                </label>
-                <label class="block">
+                  <input v-model.number="matchForm.imageWidth" type="number" min="256" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white" />
+                </G3Field>
+                <G3Field class="block">
                   <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Altura (px)</span>
-                  <input v-model.number="matchForm.imageHeight" type="number" min="256" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white" />
-                </label>
-                <label class="block">
+                  <input v-model.number="matchForm.imageHeight" type="number" min="256" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white" />
+                </G3Field>
+                <G3Field class="block">
                   <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Tile Size (px)</span>
-                  <input v-model.number="matchForm.tileSize" type="number" min="64" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white" />
-                </label>
+                  <input v-model.number="matchForm.tileSize" type="number" min="64" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 font-mono text-sm text-white" />
+                </G3Field>
               </div>
 
               <div class="grid grid-cols-2 gap-2">
-                <label class="block">
+                <G3Field class="block">
                   <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Time Casa</span>
-                  <input v-model="matchForm.homeTeam" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-                </label>
-                <label class="block">
+                  <input v-model="matchForm.homeTeam" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+                </G3Field>
+                <G3Field class="block">
                   <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Placar Casa</span>
-                  <input v-model="matchForm.homeScore" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-                </label>
+                  <input v-model="matchForm.homeScore" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+                </G3Field>
               </div>
 
               <div class="grid grid-cols-2 gap-2">
-                <label class="block">
+                <G3Field class="block">
                   <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Time Visitante</span>
-                  <input v-model="matchForm.awayTeam" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-                </label>
-                <label class="block">
+                  <input v-model="matchForm.awayTeam" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+                </G3Field>
+                <G3Field class="block">
                   <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Placar Visitante</span>
-                  <input v-model="matchForm.awayScore" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-                </label>
+                  <input v-model="matchForm.awayScore" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+                </G3Field>
               </div>
 
-              <label class="block">
+              <G3Field class="block">
                 <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Minuto / Status Placar</span>
-                <input v-model="matchForm.matchMinute" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-              </label>
+                <input v-model="matchForm.matchMinute" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </G3Field>
 
-              <label class="block">
+              <G3Field class="block">
                 <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Estádio (Venue)</span>
-                <input v-model="matchForm.venue" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-              </label>
+                <input v-model="matchForm.venue" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </G3Field>
 
-              <label class="block">
+              <G3Field class="block">
                 <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Competição / Subtítulo</span>
-                <input v-model="matchForm.competition" type="text" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-              </label>
+                <input v-model="matchForm.competition" type="text" class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </G3Field>
 
-              <label class="block">
+              <G3Field class="block">
                 <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Data do Jogo</span>
-                <input v-model="matchForm.matchDate" type="datetime-local" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-              </label>
+                <input v-model="matchForm.matchDate" type="datetime-local" class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </G3Field>
 
-              <label class="block">
+              <G3Field class="block">
                 <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Splash (Override opcional)</span>
-                <input v-model="matchForm.splashTitle" type="text" placeholder="Herdar do dicionário" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-              </label>
+                <input v-model="matchForm.splashTitle" type="text" placeholder="Herdar do dicionário" class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </G3Field>
 
-              <label class="block">
+              <G3Field class="block">
                 <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Título SEO (Opcional)</span>
-                <input v-model="matchForm.seoTitle" type="text" placeholder="Gerado automaticamente se vazio" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-              </label>
+                <input v-model="matchForm.seoTitle" type="text" placeholder="Gerado automaticamente se vazio" class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </G3Field>
 
-              <label class="block sm:col-span-2">
+              <G3Field class="block sm:col-span-2">
                 <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Descrição SEO (Opcional)</span>
-                <input v-model="matchForm.seoDescription" type="text" class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-              </label>
+                <input v-model="matchForm.seoDescription" type="text" class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+              </G3Field>
             </div>
 
             <div class="flex flex-wrap gap-6 pt-1 font-mono text-xs uppercase">
-              <label class="flex items-center gap-2">
-                <input v-model="matchForm.isPublished" type="checkbox" class="accent-[#009FE3]" />
+              <G3Field class="flex items-center gap-2">
+                <input v-model="matchForm.isPublished" type="checkbox" class="accent-[var(--celeste)]" />
                 Publicado
-              </label>
-              <label class="flex items-center gap-2">
-                <input v-model="matchForm.isFeatured" type="checkbox" class="accent-[#009FE3]" />
+              </G3Field>
+              <G3Field class="flex items-center gap-2">
+                <input v-model="matchForm.isFeatured" type="checkbox" class="accent-[var(--celeste)]" />
                 Capa Principal (/)
-              </label>
-              <label class="flex items-center gap-2">
-                <input v-model="matchForm.wrapHorizontal" type="checkbox" class="accent-[#009FE3]" />
+              </G3Field>
+              <G3Field class="flex items-center gap-2">
+                <input v-model="matchForm.wrapHorizontal" type="checkbox" class="accent-[var(--celeste)]" />
                 Loop Horizontal Cilíndrico
-              </label>
+              </G3Field>
             </div>
+
+            <ChallengeEditor id="match-challenges" tabindex="-1" :key="editingMatchId || 'new'" v-model="challenges" :match="matchForm" />
 
             <!-- Editor de Setores da Foto -->
             <div class="space-y-2 border-t border-white/10 pt-3">
               <div class="flex items-center justify-between">
-                <span class="font-mono text-[10px] uppercase tracking-wider text-[#009FE3]">
+                <span class="font-mono text-[10px] uppercase tracking-wider text-accent">
                   SETORES NAVEGÁVEIS DESTA FOTO
                 </span>
-                <button
+                <G3Button variant="quiet"
                   type="button"
-                  class="rounded border border-white/15 bg-white/5 px-2.5 py-1 font-mono text-[10px] uppercase text-white hover:border-[#009FE3]"
+                  class="rounded border border-white/15 bg-white/5 px-2.5 py-1 font-mono text-[10px] uppercase text-white hover:border-gremio"
                   @click="addSectorRow"
                 >
                   + SETOR
-                </button>
+                </G3Button>
               </div>
               <div
                 v-for="(sec, idx) in matchForm.sectors"
@@ -1164,29 +1212,28 @@ onMounted(async () => {
               >
                 <input v-model="sec.label" type="text" placeholder="Nome completo" class="rounded border border-white/15 bg-black/50 px-2 py-1 text-xs text-white sm:col-span-2" />
                 <input v-model="sec.shortLabel" type="text" placeholder="Curto" class="rounded border border-white/15 bg-black/50 px-2 py-1 text-xs text-white" />
-                <input v-model.number="sec.x" type="number" step="0.01" min="0" max="1" placeholder="X" class="rounded border border-white/15 bg-black/50 px-2 py-1 font-mono text-xs text-white" />
-                <input v-model.number="sec.y" type="number" step="0.01" min="0" max="2" placeholder="Y" class="rounded border border-white/15 bg-black/50 px-2 py-1 font-mono text-xs text-white" />
+                <input v-model.number="sec.x" type="number" step="any" min="0" max="1" placeholder="X" class="rounded border border-white/15 bg-black/50 px-2 py-1 font-mono text-xs text-white" />
+                <input v-model.number="sec.y" type="number" step="any" min="0" max="2" placeholder="Y" class="rounded border border-white/15 bg-black/50 px-2 py-1 font-mono text-xs text-white" />
                 <div class="flex gap-1">
-                  <input v-model.number="sec.zoom" type="number" step="0.1" min="0.5" max="20" placeholder="Zoom" class="w-full rounded border border-white/15 bg-black/50 px-2 py-1 font-mono text-xs text-white" />
-                  <button
+                  <input v-model.number="sec.zoom" type="number" step="any" min="0.5" max="32" placeholder="Zoom" class="w-full rounded border border-white/15 bg-black/50 px-2 py-1 font-mono text-xs text-white" />
+                  <G3Button variant="danger"
                     type="button"
-                    class="rounded border border-red-400/30 px-2 text-xs text-red-300 hover:bg-red-500 hover:text-white"
                     @click="removeSectorRow(idx)"
                   >
                     ×
-                  </button>
+                  </G3Button>
                 </div>
               </div>
             </div>
 
             <div class="flex gap-3 pt-2">
-              <button
+              <G3Button variant="primary"
                 type="submit"
                 :disabled="isSavingMatch"
-                class="rounded-xl bg-[#009FE3] px-6 py-3 font-condensed text-lg font-bold uppercase text-black hover:bg-white disabled:opacity-50"
+
               >
                 {{ isSavingMatch ? 'SALVANDO...' : 'SALVAR JOGO NO BANCO' }}
-              </button>
+              </G3Button>
             </div>
           </form>
         </section>
@@ -1194,7 +1241,7 @@ onMounted(async () => {
         <!-- Aba 3: Dicionário Genérico da Plataforma -->
         <section
           v-else-if="activeTab === 'dictionary'"
-          class="space-y-5 rounded-2xl border border-white/10 bg-white/[0.03] p-5"
+          class="space-y-5 rounded-sm border border-white/10 bg-white/[0.03] p-5"
         >
           <div>
             <h2 class="font-condensed text-2xl font-extrabold uppercase text-white">
@@ -1207,67 +1254,67 @@ onMounted(async () => {
           </div>
 
           <form class="grid grid-cols-1 gap-4 sm:grid-cols-2" @submit.prevent="saveDictionary">
-            <label class="block">
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Título Global do Site</span>
-              <input v-model="dictionaryForm.siteTitle" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
-            <label class="block">
+              <input v-model="dictionaryForm.siteTitle" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Marca do Admin</span>
-              <input v-model="dictionaryForm.adminBrand" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
-            <label class="block sm:col-span-2">
+              <input v-model="dictionaryForm.adminBrand" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
+            <G3Field class="block sm:col-span-2">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Descrição SEO Padrão</span>
-              <input v-model="dictionaryForm.siteDescription" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
-            <label class="block">
+              <input v-model="dictionaryForm.siteDescription" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Splash Padrão</span>
-              <input v-model="dictionaryForm.splashTitle" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
-            <label class="block">
+              <input v-model="dictionaryForm.splashTitle" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Badge Live HUD</span>
-              <input v-model="dictionaryForm.liveBadge" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
-            <label class="block">
+              <input v-model="dictionaryForm.liveBadge" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Header Esquerda — Marca</span>
-              <input v-model="dictionaryForm.headerBrand" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
-            <label class="block">
+              <input v-model="dictionaryForm.headerBrand" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Header Direita — Subtítulo Padrão</span>
-              <input v-model="dictionaryForm.headerRightSub" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
+              <input v-model="dictionaryForm.headerRightSub" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
 
             <!-- Patrocinadores (Header Esquerda + Poster Snapshot) -->
-            <div class="space-y-3 rounded-xl border border-white/10 bg-black/35 p-4 sm:col-span-2">
+            <div class="space-y-3 rounded-sm border border-white/10 bg-black/35 p-4 sm:col-span-2">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 class="font-mono text-xs font-semibold uppercase tracking-wider text-[#009FE3]">
+                  <h3 class="font-mono text-xs font-semibold uppercase tracking-wider text-accent">
                     PATROCINADORES DO HEADER E POSTER SNAPSHOT
                   </h3>
                   <p class="text-xs text-white/55">
                     Exibidos ao lado da marca no topo e na barra publicitária do pôster PNG gerado.
                   </p>
                 </div>
-                <button
+                <G3Button variant="quiet"
                   type="button"
                   :disabled="isLoadingLogos"
-                  class="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-white/80 hover:border-[#009FE3] hover:text-white disabled:opacity-50"
+                  class="rounded-sm border border-white/15 bg-white/5 px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-white/80 hover:border-gremio hover:text-white disabled:opacity-50"
                   @click="loadPublicLogos"
                 >
                   {{ isLoadingLogos ? 'ATUALIZANDO...' : '↻ ATUALIZAR LOGOS DE PUBLIC/' }}
-                </button>
+                </G3Button>
               </div>
 
               <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div
                   v-for="item in sponsorSlots"
                   :key="item.key"
-                  class="space-y-3 rounded-xl border border-white/10 bg-white/[0.03] p-4"
+                  class="space-y-3 rounded-sm border border-white/10 bg-white/[0.03] p-4"
                 >
                   <p class="font-mono text-[11px] font-semibold uppercase tracking-wider text-white">
                     {{ item.label }}
                   </p>
 
-                  <label class="block">
+                  <G3Field class="block">
                     <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">
                       Texto (Opcional)
                     </span>
@@ -1276,11 +1323,11 @@ onMounted(async () => {
                       type="text"
                       maxlength="60"
                       placeholder="Ex.: OFERECIMENTO..."
-                      class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white placeholder-white/30 focus:border-[#009FE3] focus:outline-none"
+                      class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white placeholder-white/30 focus:border-gremio focus:outline-none"
                     />
-                  </label>
+                  </G3Field>
 
-                  <label class="block">
+                  <G3Field class="block">
                     <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">
                       Link de Destino (Opcional)
                     </span>
@@ -1289,17 +1336,17 @@ onMounted(async () => {
                       type="text"
                       maxlength="500"
                       placeholder="https://patrocinador.com.br"
-                      class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-xs text-white placeholder-white/30 focus:border-[#009FE3] focus:outline-none"
+                      class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 font-mono text-xs text-white placeholder-white/30 focus:border-gremio focus:outline-none"
                     />
-                  </label>
+                  </G3Field>
 
-                  <label class="block">
+                  <G3Field class="block">
                     <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">
                       Escolher Logo em public/ ({{ publicLogos.length }} disponíveis)
                     </span>
                     <select
                       :value="publicLogos.some((l) => l.url === item.slot.image) ? item.slot.image : ''"
-                      class="w-full rounded-lg border border-white/15 bg-[#141518] px-3 py-2 font-mono text-xs text-white focus:border-[#009FE3] focus:outline-none"
+                      class="w-full rounded-sm border border-white/15 bg-[#141518] px-3 py-2 font-mono text-xs text-white focus:border-gremio focus:outline-none"
                       @change="
                         item.slot.image =
                           ($event.target as HTMLSelectElement).value || item.slot.image
@@ -1316,9 +1363,9 @@ onMounted(async () => {
                         {{ logo.label }} ({{ logo.url }})
                       </option>
                     </select>
-                  </label>
+                  </G3Field>
 
-                  <label class="block">
+                  <G3Field class="block">
                     <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">
                       URL da Logo (ou caminho /...)
                     </span>
@@ -1328,22 +1375,21 @@ onMounted(async () => {
                         type="text"
                         maxlength="500"
                         placeholder="/ducker-logo.png ou https://..."
-                        class="flex-1 rounded-lg border border-white/15 bg-black/50 px-3 py-2 font-mono text-xs text-white placeholder-white/30 focus:border-[#009FE3] focus:outline-none"
+                        class="flex-1 rounded-sm border border-white/15 bg-black/50 px-3 py-2 font-mono text-xs text-white placeholder-white/30 focus:border-gremio focus:outline-none"
                       />
-                      <button
+                      <G3Button variant="danger"
                         v-if="item.slot.image"
                         type="button"
-                        class="rounded-lg border border-white/15 bg-white/5 px-2.5 py-2 font-mono text-[10px] uppercase text-white/70 hover:border-red-400/50 hover:text-red-300"
                         @click="item.slot.image = ''"
                       >
                         LIMPAR
-                      </button>
+                      </G3Button>
                     </div>
-                  </label>
+                  </G3Field>
 
                   <div
                     v-if="item.slot.image || item.slot.text"
-                    class="flex items-center gap-2 rounded-lg border border-white/10 bg-black/75 px-3 py-2"
+                    class="flex items-center gap-2 rounded-sm border border-white/10 bg-black/75 px-3 py-2"
                   >
                     <span class="font-mono text-[9px] uppercase text-white/40">PREVIEW:</span>
                     <img
@@ -1359,43 +1405,43 @@ onMounted(async () => {
                 </div>
               </div>
             </div>
-            <label class="block">
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Marca do Pôster</span>
-              <input v-model="dictionaryForm.posterBrand" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
-            <label class="block">
+              <input v-model="dictionaryForm.posterBrand" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Rótulo Visitas do Jogo</span>
-              <input v-model="dictionaryForm.matchVisitorsLabel" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
-            <label class="block">
+              <input v-model="dictionaryForm.matchVisitorsLabel" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Rótulo Visitas Globais</span>
-              <input v-model="dictionaryForm.globalVisitorsLabel" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
-            <label class="block">
+              <input v-model="dictionaryForm.globalVisitorsLabel" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Rótulo Tags do Jogo</span>
-              <input v-model="dictionaryForm.matchTagsLabel" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
-            <label class="block">
+              <input v-model="dictionaryForm.matchTagsLabel" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Rótulo Tags Globais</span>
-              <input v-model="dictionaryForm.globalTagsLabel" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
-            <label class="block">
+              <input v-model="dictionaryForm.globalTagsLabel" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Botão Nova Marcação</span>
-              <input v-model="dictionaryForm.newTagSubmit" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
-            <label class="block">
+              <input v-model="dictionaryForm.newTagSubmit" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
+            <G3Field class="block">
               <span class="mb-1 block font-mono text-[10px] uppercase text-white/55">Botão Compartilhar</span>
-              <input v-model="dictionaryForm.shareButtonLabel" type="text" required class="w-full rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
-            </label>
+              <input v-model="dictionaryForm.shareButtonLabel" type="text" required class="w-full rounded-sm border border-white/15 bg-black/50 px-3 py-2 text-sm text-white" />
+            </G3Field>
 
             <div class="pt-2 sm:col-span-2">
-              <button
+              <G3Button variant="primary"
                 type="submit"
                 :disabled="isSavingConfig"
-                class="rounded-xl bg-[#009FE3] px-6 py-3 font-condensed text-lg font-bold uppercase tracking-wide text-black transition-colors hover:bg-white disabled:opacity-50"
+
               >
                 {{ isSavingConfig ? 'SALVANDO...' : 'SALVAR DICIONÁRIO GLOBAL' }}
-              </button>
+              </G3Button>
             </div>
           </form>
         </section>
@@ -1403,12 +1449,12 @@ onMounted(async () => {
         <!-- Aba 3.5: Inscritos / Leads -->
         <section
           v-else-if="activeTab === 'subscribers'"
-          class="space-y-5 rounded-2xl border border-white/10 bg-white/[0.03] p-5"
+          class="space-y-5 rounded-sm border border-white/10 bg-white/[0.03] p-5"
         >
           <div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div>
               <h2 class="font-condensed text-2xl font-extrabold uppercase text-white">
-                INSCRITOS PARA PRÓXIMAS MEGAFOTOS
+                INSCRITOS PARA AS PRÓXIMAS FOTOS DO GREMIO360
               </h2>
               <p class="mt-1 text-sm text-white/60">
                 E-mails ({{ emailSubscribersCount }}) e WhatsApps ({{ whatsappSubscribersCount }})
@@ -1416,22 +1462,21 @@ onMounted(async () => {
               </p>
             </div>
             <div class="flex flex-wrap gap-2">
-              <button
+              <G3Button variant="quiet"
                 type="button"
                 :disabled="!filteredSubscribers.length"
-                class="rounded-xl border border-white/15 bg-white/5 px-4 py-2 font-mono text-xs uppercase tracking-wider text-white/85 transition-colors hover:border-[#009FE3] hover:text-white disabled:opacity-40"
+                class="rounded-sm border border-white/15 bg-white/5 px-4 py-2 font-mono text-xs uppercase tracking-wider text-white/85 transition-colors hover:border-gremio hover:text-white disabled:opacity-40"
                 @click="copyFilteredSubscribers"
               >
                 COPIAR LISTA
-              </button>
-              <button
+              </G3Button>
+              <G3Button variant="primary"
                 type="button"
                 :disabled="!filteredSubscribers.length"
-                class="rounded-xl bg-[#009FE3] px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-black transition-colors hover:bg-white disabled:opacity-40"
                 @click="exportSubscribersCsv"
               >
                 EXPORTAR CSV ({{ filteredSubscribers.length }})
-              </button>
+              </G3Button>
             </div>
           </div>
 
@@ -1440,56 +1485,56 @@ onMounted(async () => {
               v-model="subscriberSearch"
               type="search"
               placeholder="Buscar por e-mail, WhatsApp ou slug do jogo..."
-              class="flex-1 rounded-xl border border-white/15 bg-black/50 px-4 py-2.5 text-sm text-white placeholder-white/35 focus:border-[#009FE3] focus:outline-none"
+              class="flex-1 rounded-sm border border-white/15 bg-black/50 px-4 py-2.5 text-sm text-white placeholder-white/35 focus:border-gremio focus:outline-none"
             />
             <div class="flex gap-1.5 font-mono text-[10px] uppercase tracking-wider">
-              <button
+              <G3Button variant="quiet"
                 type="button"
-                class="rounded-lg border px-3 py-2 transition-colors"
+                class="rounded-sm border px-3 py-2 transition-colors"
                 :class="
                   subscriberChannelFilter === 'all'
-                    ? 'border-[#009FE3] bg-[#009FE3] font-bold text-black'
+                    ? 'border-gremio bg-gremio font-bold text-black'
                     : 'border-white/15 bg-white/5 text-white/70 hover:text-white'
                 "
                 @click="subscriberChannelFilter = 'all'"
               >
                 TODOS ({{ subscribersList.length }})
-              </button>
-              <button
+              </G3Button>
+              <G3Button variant="quiet"
                 type="button"
-                class="rounded-lg border px-3 py-2 transition-colors"
+                class="rounded-sm border px-3 py-2 transition-colors"
                 :class="
                   subscriberChannelFilter === 'email'
-                    ? 'border-[#009FE3] bg-[#009FE3] font-bold text-black'
+                    ? 'border-gremio bg-gremio font-bold text-black'
                     : 'border-white/15 bg-white/5 text-white/70 hover:text-white'
                 "
                 @click="subscriberChannelFilter = 'email'"
               >
                 E-MAIL ({{ emailSubscribersCount }})
-              </button>
-              <button
+              </G3Button>
+              <G3Button variant="quiet"
                 type="button"
-                class="rounded-lg border px-3 py-2 transition-colors"
+                class="rounded-sm border px-3 py-2 transition-colors"
                 :class="
                   subscriberChannelFilter === 'whatsapp'
-                    ? 'border-[#009FE3] bg-[#009FE3] font-bold text-black'
+                    ? 'border-gremio bg-gremio font-bold text-black'
                     : 'border-white/15 bg-white/5 text-white/70 hover:text-white'
                 "
                 @click="subscriberChannelFilter = 'whatsapp'"
               >
                 WHATSAPP ({{ whatsappSubscribersCount }})
-              </button>
+              </G3Button>
             </div>
           </div>
 
           <div
             v-if="!filteredSubscribers.length"
-            class="rounded-xl border border-white/10 bg-black/40 py-10 text-center font-mono text-xs uppercase tracking-wider text-white/45"
+            class="rounded-sm border border-white/10 bg-black/40 py-10 text-center font-mono text-xs uppercase tracking-wider text-white/45"
           >
             Nenhum inscrito encontrado.
           </div>
 
-          <div v-else class="overflow-x-auto rounded-xl border border-white/10">
+          <div v-else class="overflow-x-auto rounded-sm border border-white/10">
             <table class="w-full text-left text-sm">
               <thead class="border-b border-white/10 bg-black/60 font-mono text-[10px] uppercase tracking-wider text-white/55">
                 <tr>
@@ -1513,7 +1558,7 @@ onMounted(async () => {
                       :class="
                         sub.channel === 'whatsapp'
                           ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
-                          : 'border-[#009FE3]/40 bg-[#009FE3]/15 text-[#33C6FF]'
+                          : 'border-gremio/40 bg-gremio/15 text-accent'
                       "
                     >
                       {{ sub.channel === 'whatsapp' ? 'WHATSAPP' : 'E-MAIL' }}
@@ -1524,14 +1569,13 @@ onMounted(async () => {
                     {{ formatSubscriberDate(sub.createdAt) }}
                   </td>
                   <td class="px-4 py-3 text-right">
-                    <button
+                    <G3Button variant="danger"
                       type="button"
                       :disabled="deletingSubscriber === sub.contact"
-                      class="rounded-lg border border-red-400/25 bg-red-500/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500/25 hover:text-white disabled:opacity-50"
                       @click="deleteSubscriber(sub.contact)"
                     >
                       {{ deletingSubscriber === sub.contact ? '...' : 'REMOVER' }}
-                    </button>
+                    </G3Button>
                   </td>
                 </tr>
               </tbody>
@@ -1542,7 +1586,7 @@ onMounted(async () => {
         <!-- Aba 4: Palavras Bloqueadas -->
         <section
           v-else-if="activeTab === 'words'"
-          class="space-y-5 rounded-2xl border border-white/10 bg-white/[0.03] p-5"
+          class="space-y-5 rounded-sm border border-white/10 bg-white/[0.03] p-5"
         >
           <div>
             <h2 class="font-condensed text-2xl font-extrabold uppercase text-white">
@@ -1559,14 +1603,14 @@ onMounted(async () => {
               v-model="newWordInput"
               type="text"
               placeholder="Digite palavras separadas por vírgula..."
-              class="flex-1 rounded-xl border border-white/15 bg-black/50 px-4 py-2.5 text-sm text-white placeholder-white/35 focus:border-[#009FE3] focus:outline-none"
+              class="flex-1 rounded-sm border border-white/15 bg-black/50 px-4 py-2.5 text-sm text-white placeholder-white/35 focus:border-gremio focus:outline-none"
             />
-            <button
+            <G3Button variant="quiet"
               type="submit"
-              class="rounded-xl border border-[#009FE3]/40 bg-[#009FE3]/15 px-5 py-2.5 font-mono text-xs uppercase tracking-wider text-[#009FE3] transition-colors hover:bg-[#009FE3] hover:text-black"
+              class="rounded-sm border border-gremio/40 bg-gremio/15 px-5 py-2.5 font-mono text-xs uppercase tracking-wider text-accent transition-colors hover:bg-gremio hover:text-black"
             >
               + ADICIONAR
-            </button>
+            </G3Button>
           </form>
 
           <div class="flex flex-wrap gap-2">
@@ -1576,14 +1620,13 @@ onMounted(async () => {
               class="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/60 px-3 py-1.5 font-mono text-xs uppercase text-white/85"
             >
               {{ word }}
-              <button
+              <G3Button variant="danger"
                 type="button"
                 aria-label="Remover palavra"
-                class="text-white/45 transition-colors hover:text-red-400"
                 @click="removeBlockedWord(word)"
               >
                 ×
-              </button>
+              </G3Button>
             </span>
             <p v-if="!blockedWords.length" class="font-mono text-xs uppercase text-white/40">
               Nenhuma palavra bloqueada cadastrada.
@@ -1591,14 +1634,14 @@ onMounted(async () => {
           </div>
 
           <div class="pt-2">
-            <button
+            <G3Button variant="primary"
               type="button"
               :disabled="isSavingConfig"
-              class="rounded-xl bg-[#009FE3] px-6 py-3 font-condensed text-lg font-bold uppercase tracking-wide text-black transition-colors hover:bg-white disabled:opacity-50"
+
               @click="saveBlockedWords"
             >
               {{ isSavingConfig ? 'SALVANDO...' : 'SALVAR PALAVRAS BLOQUEADAS' }}
-            </button>
+            </G3Button>
           </div>
         </section>
       </div>

@@ -20,16 +20,16 @@ export const RESERVED_SLUGS = new Set([
 ])
 
 export const DEFAULT_PLATFORM_DICTIONARY: PlatformDictionary = {
-  siteTitle: 'MEGAFOTO',
+  siteTitle: 'GREMIO360',
   siteDescription:
     'Visualizador gigapixel interativo de arquibancada. Encontre-se na foto, marque sua presença e gere seu pôster compartilhável.',
-  splashTitle: 'MEGAFOTO',
-  headerBrand: 'MEGAFOTO',
+  splashTitle: 'GREMIO360',
+  headerBrand: 'GREMIO360',
   sponsor1: { text: '', image: '', link: '' },
   sponsor2: { text: '', image: '', link: '' },
   headerRightSub: 'TRANSMISSÃO OFICIAL',
-  posterBrand: 'MEGAFOTO',
-  adminBrand: 'MEGAFOTO',
+  posterBrand: 'GREMIO360',
+  adminBrand: 'GREMIO360',
   liveBadge: 'AO VIVO',
   matchVisitorsLabel: 'VISITAS JOGO',
   globalVisitorsLabel: 'VISITAS GLOBAIS',
@@ -83,6 +83,10 @@ function normalizeSponsorSlot(input?: Partial<SponsorSlot> | null, fallback?: Sp
   }
 }
 
+function brand(value: string) {
+  return /^mega(?:foto|photo)$/i.test(value.trim()) ? 'GREMIO360' : value
+}
+
 export function sanitizePlatformDictionary(
   raw?: (Partial<PlatformDictionary> & { headerSub?: unknown }) | null,
   legacy?: Partial<Record<string, string>>
@@ -97,15 +101,15 @@ export function sanitizePlatformDictionary(
   const candidate = { ...DEFAULT_PLATFORM_DICTIONARY, ...fromLegacy, ...(raw ?? {}) }
 
   return {
-    siteTitle: String(candidate.siteTitle ?? DEFAULT_PLATFORM_DICTIONARY.siteTitle),
+    siteTitle: brand(String(candidate.siteTitle ?? DEFAULT_PLATFORM_DICTIONARY.siteTitle)),
     siteDescription: String(candidate.siteDescription ?? DEFAULT_PLATFORM_DICTIONARY.siteDescription),
-    splashTitle: String(candidate.splashTitle ?? DEFAULT_PLATFORM_DICTIONARY.splashTitle),
-    headerBrand: String(candidate.headerBrand ?? DEFAULT_PLATFORM_DICTIONARY.headerBrand),
+    splashTitle: brand(String(candidate.splashTitle ?? DEFAULT_PLATFORM_DICTIONARY.splashTitle)),
+    headerBrand: brand(String(candidate.headerBrand ?? DEFAULT_PLATFORM_DICTIONARY.headerBrand)),
     sponsor1: normalizeSponsorSlot(raw?.sponsor1, DEFAULT_PLATFORM_DICTIONARY.sponsor1),
     sponsor2: normalizeSponsorSlot(raw?.sponsor2, DEFAULT_PLATFORM_DICTIONARY.sponsor2),
     headerRightSub: String(candidate.headerRightSub ?? DEFAULT_PLATFORM_DICTIONARY.headerRightSub),
-    posterBrand: String(candidate.posterBrand ?? DEFAULT_PLATFORM_DICTIONARY.posterBrand),
-    adminBrand: String(candidate.adminBrand ?? DEFAULT_PLATFORM_DICTIONARY.adminBrand),
+    posterBrand: brand(String(candidate.posterBrand ?? DEFAULT_PLATFORM_DICTIONARY.posterBrand)),
+    adminBrand: brand(String(candidate.adminBrand ?? DEFAULT_PLATFORM_DICTIONARY.adminBrand)),
     liveBadge: String(candidate.liveBadge ?? DEFAULT_PLATFORM_DICTIONARY.liveBadge),
     matchVisitorsLabel: String(
       candidate.matchVisitorsLabel ?? DEFAULT_PLATFORM_DICTIONARY.matchVisitorsLabel
@@ -195,12 +199,15 @@ export function resolveMatchTexts(
     )
   }
 
+  for (const key of ['headerBrand', 'siteTitle', 'posterBrand', 'adminBrand'] as const) {
+    merged[key] = brand(merged[key])
+  }
   const venue = match.venue || merged.headerBrand
   const headerRightTitle = match.headerRightTitle?.trim() || venue
   const headerRightSub =
     match.headerRightSub?.trim() || match.competition?.trim() || merged.headerRightSub
   const posterVenue = match.posterVenue?.trim() || venue
-  const splashTitle = match.splashTitle?.trim() || merged.splashTitle
+  const splashTitle = brand(match.splashTitle?.trim() || merged.splashTitle)
   const defaultSeoTitle = `${match.title} — ${merged.siteTitle}`
   const defaultSeoDescription = `${match.homeTeam} ${match.homeScore} × ${match.awayScore} ${match.awayTeam} (${venue}). ${merged.siteDescription}`
 

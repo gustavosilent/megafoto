@@ -1,3 +1,4 @@
+import { panoramaTiles } from '~/shared/tileSource'
 import type OpenSeadragon from 'openseadragon'
 import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useAnalytics } from './useAnalytics'
@@ -12,6 +13,7 @@ function wrapUnitX(val: number): number {
 export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
   const projectedMarkers = ref<ProjectedMarker[]>([])
   const activeMarkerPosition = ref<{ xPx: number; yPx: number } | null>(null)
+  const guessPosition = ref<{ xPx: number, yPx: number } | null>(null)
   const pendingPixelPosition = ref<{ xPx: number; yPx: number } | null>(null)
 
   const {
@@ -29,6 +31,10 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
     showNotice
   } = useMegafotoState()
   const { trackEvent } = useAnalytics()
+  const hunt = useHunt()
+  const metrics = useViewAnalytics()
+  const { finding, link } = useInvitation()
+  const recognitionScale = Number(useRuntimeConfig().public.recognitionScale)
 
   let osdViewer: OpenSeadragon.Viewer | null = null
   let osdNs: typeof OpenSeadragon | null = null
@@ -44,16 +50,10 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
     if (exploreDebounceTimer) clearTimeout(exploreDebounceTimer)
     exploreDebounceTimer = setTimeout(() => {
       if (!osdViewer || !osdViewer.world.getItemCount()) return
-      const wrapHorizontal = activeMatch.value?.wrapHorizontal ?? true
-      const center = osdViewer.viewport.getCenter(true)
-      const cx = wrapHorizontal ? wrapUnitX(center.x) : Math.min(1, Math.max(0, center.x))
-      const cy = Math.min(activeImageAspect, Math.max(0, center.y))
       exploreMoveCount += 1
       trackEvent('viewer_explore', {
         interaction_type: lastInteractionType,
         zoom_level: Number(osdViewer.viewport.getZoom(true).toFixed(2)),
-        center_x: Number(cx.toFixed(3)),
-        center_y: Number(cy.toFixed(3)),
         move_number: exploreMoveCount
       })
     }, 900)
@@ -97,7 +97,7 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
 
   function resolveClosestWrappedPoint(x: number, y: number): { xPx: number; yPx: number } | null {
     if (!osdViewer || !osdNs || !osdViewer.world.getItemCount()) return null
-    const wrapHorizontal = activeMatch.value?.wrapHorizontal ?? true
+    const wrapHorizontal = activeMatch.value?.wrapHorizontal ?? false
     let targetX = x
 
     if (wrapHorizontal) {
@@ -121,7 +121,7 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
   function updateProjections(): void {
     if (!osdViewer || !osdNs || !osdViewer.world.getItemCount()) return
 
-    const wrapHorizontal = activeMatch.value?.wrapHorizontal ?? true
+    const wrapHorizontal = activeMatch.value?.wrapHorizontal ?? false
     setCurrentZoom(osdViewer.viewport.getZoom(true))
     const center = osdViewer.viewport.getCenter(true)
     setViewCenter(wrapHorizontal ? wrapUnitX(center.x) : Math.min(1, Math.max(0, center.x)), center.y)
@@ -158,6 +158,8 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
       activeMarkerPosition.value = null
     }
 
+    const guess = hunt.pin.value
+    guessPosition.value = guess ? resolveClosestWrappedPoint(guess.x, guess.y) : null
     if (pendingPoint.value) {
       pendingPixelPosition.value = resolveClosestWrappedPoint(
         pendingPoint.value.x,
@@ -181,7 +183,7 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
       })
     }
     if (!osdViewer || !osdNs) return
-    const wrapHorizontal = activeMatch.value?.wrapHorizontal ?? true
+    const wrapHorizontal = activeMatch.value?.wrapHorizontal ?? false
     let bestX = tag.x
 
     if (wrapHorizontal) {
@@ -225,32 +227,9 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
     const OSD = osdNs
     const imageWidth = match.imageWidth
     const imageHeight = match.imageHeight
-    const tileSize = match.tileSize || 256
-    const tilesBaseUrl = match.tilesBaseUrl.replace(/\/+$/, '')
     const wrapHorizontal = match.wrapHorizontal
     activeImageAspect = imageHeight / imageWidth
-
-    const xyzMaxZoom = Math.max(0, Math.ceil(Math.log2(Math.max(imageWidth, imageHeight) / tileSize)))
-    const osdMaxLevel = Math.max(0, Math.ceil(Math.log2(Math.max(imageWidth, imageHeight))))
-    const osdMinLevel = Math.max(0, osdMaxLevel - xyzMaxZoom)
-
-    const tileSource = new OSD.TileSource({
-      width: imageWidth,
-      height: imageHeight,
-      tileSize,
-      minLevel: osdMinLevel,
-      maxLevel: osdMaxLevel
-    })
-
-    tileSource.getTileUrl = (level: number, x: number, y: number): string => {
-      const z = Math.min(xyzMaxZoom, Math.max(0, level - osdMinLevel))
-      const scale = 1 / 2 ** (xyzMaxZoom - z)
-      const cols = Math.max(1, Math.ceil((imageWidth * scale) / tileSize))
-      const rows = Math.max(1, Math.ceil((imageHeight * scale) / tileSize))
-      const resolvedX = wrapHorizontal ? ((x % cols) + cols) % cols : Math.min(cols - 1, Math.max(0, x))
-      const clampedY = Math.min(rows - 1, Math.max(0, y))
-      return `${tilesBaseUrl}/${z}/${resolvedX}/${clampedY}.jpg`
-    }
+    const tileSource = panoramaTiles(OSD, match)
 
     const viewer = OSD({
       element: containerRef.value,
@@ -258,7 +237,7 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
       drawer: 'canvas',
       crossOriginPolicy: 'Anonymous',
       springStiffness: 15,
-      animationTime: 0.4,
+      animationTime: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.01 : 0.4,
       zoomPerScroll: 1.35,
       wrapHorizontal,
       wrapVertical: false,
@@ -325,6 +304,7 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
       ) => focusTag(tag, source)
     })
 
+    viewer.addOnceHandler('tile-drawn', () => { metrics.tileReady.value = true })
     viewer.addHandler('open', () => {
       syncBounds(imageWidth, activeImageAspect)
       viewer.viewport.goHome(true)
@@ -358,6 +338,9 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
       scheduleExploreTelemetry()
     })
     viewer.addHandler('zoom', () => {
+      if (recognitionScale > 0 && viewer.viewport.getZoom(true) * viewer.container.clientWidth / imageWidth >= recognitionScale) {
+        metrics.threshold()
+      }
       updateProjections()
       scheduleExploreTelemetry()
     })
@@ -377,18 +360,25 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
         return
       }
 
+      const vpPoint = viewer.viewport.pointFromPixel(event.position, true)
+      const resolvedX = wrapHorizontal ? wrapUnitX(vpPoint.x) : Math.min(1, Math.max(0, vpPoint.x))
+      const clampedY = Math.min(activeImageAspect, Math.max(0, vpPoint.y))
+
+      if (hunt.playing.value) {
+        event.preventDefaultAction = true
+        if (vpPoint.y === clampedY && (wrapHorizontal || vpPoint.x === resolvedX)) hunt.place(resolvedX, clampedY)
+        return
+      }
+
       const existingOwn = tags.value.find((t) => t.is_owner)
-      if (existingOwn) {
+      if (link.value) return
+      if (existingOwn && !finding.value) {
         setPlacementMode(false)
         trackEvent('tag_one_pin_limit_hit')
         focusTag(existingOwn, 'user_click')
         showNotice(resolvedTexts.value.onePinNotice)
         return
       }
-
-      const vpPoint = viewer.viewport.pointFromPixel(event.position, true)
-      const resolvedX = wrapHorizontal ? wrapUnitX(vpPoint.x) : Math.min(1, Math.max(0, vpPoint.x))
-      const clampedY = Math.min(activeImageAspect, Math.max(0, vpPoint.y))
 
       // Evita marcações no teto/céu do estádio (fora da área das arquibancadas)
       const minCrowdY = activeImageAspect * 0.14
@@ -397,12 +387,6 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
         showNotice('Toque na arquibancada para marcar sua posição.')
         return
       }
-
-      trackEvent('tag_form_open', {
-        coord_x: Number(resolvedX.toFixed(3)),
-        coord_y: Number(clampedY.toFixed(3)),
-        zoom_level: Number(viewer.viewport.getZoom(true).toFixed(2))
-      })
 
       setPendingPoint({
         x: resolvedX,
@@ -414,7 +398,7 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
   }
 
   watch(
-    [tags, activeTag, pendingPoint],
+    [tags, activeTag, pendingPoint, hunt.pin],
     () => {
       updateProjections()
     },
@@ -446,6 +430,7 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
     projectedMarkers,
     activeMarkerPosition,
     pendingPixelPosition,
+    guessPosition,
     focusTag,
     updateProjections
   }

@@ -1,0 +1,98 @@
+/* GRÊMIO 360° — generated from tokens.json */
+:root, [data-theme="dark"] {
+  --bg: #050505; /* Fundo da página e do visualizador (theme-color do site). Base de todas as telas. */
+  --scrim: rgba(5, 5, 5, 0.84); /* Painéis do HUD sobre a foto gigapixel: cabeçalho, placar, barra de setores, zoom. Sobre ele, só texto `ink` ou `ink-muted` (a foto atrás pode ser clara). */
+  --surface: #111214; /* Folhas e painéis sólidos sobre `bg` (busca de torcedor, fluxo de presença, pôster). */
+  --surface-raised: #1a1b1e; /* Controles em repouso: botão secundário, hover de zoom. */
+  --line: #2a2c30; /* Divisórias finas e bordas decorativas de painel. Não carrega significado; para bordas de controle use `line-strong`. */
+  --line-strong: #6b7079; /* Bordas de controles (botões, chips, zoom): 4,1:1 sobre `bg`, 3,5:1 sobre `surface-raised`. */
+  --ink: #f2f2f0; /* Texto principal, marca, placar e valores, sobre `bg`, `scrim`, `surface` e `surface-raised` (18:1 sobre `bg`). */
+  --ink-muted: #a3a6ab; /* Texto secundário e leituras do HUD (linha do evento, CÂMERA, relógio), sobre `bg`, `scrim`, `surface` e `surface-raised` (≥ 7:1 nos fundos sólidos). */
+  --ink-dim: #80848c; /* Rótulos terciários em fundo sólido (VISITAS JOGO: num painel `surface`), só sobre `bg`, `surface` e `surface-raised` (≥ 4,6:1). Nunca sobre `scrim`: lá use `ink-muted`. */
+  --celeste: #0d80bf; /* Azul do Grêmio. Preenchimento do botão primário e borda do item ativo. Como texto, só sobre `bg` (4,7:1); em outros fundos use `celeste-light`. */
+  --celeste-light: #5cb8ee; /* Texto de destaque, setor atual, toggle ligado, hover do primário e anel de foco, sobre `bg`, `scrim`, `surface` e `surface-raised` (≥ 7,8:1). */
+  --on-celeste: var(--bg); /* Rótulo sobre preenchimento `celeste` ou `celeste-light` (4,7:1 e 9,3:1). Nunca branco sobre celeste. */
+  --live: #ff3b30; /* Exclusivo do indicador AO VIVO (ponto e palavra), sobre `bg`, `scrim` e `surface-raised` (≥ 4,8:1). Sempre acompanhado do texto. */
+  --shadow-hud: 0 8px 24px #000000a3; /* Só o que flutua sobre a foto sem painel (menus, pop-overs). */
+  --focus-ring: 0 0 0 2px #050505, 0 0 0 4px #5cb8ee; /* Foco de teclado: 2px na cor de `bg`, depois 2px sólidos de `celeste-light` (≥ 7:1 em toda superfície). */
+}
+:root {
+  --space-1: 4px; /* Rótulo-valor em contadores e leituras; entre itens de setor. */
+  --space-2: 8px; /* Entre marca, separadores e patrocinadores; padding vertical de painéis compactos. */
+  --space-3: 12px; /* Padding horizontal de chips e setores; entre itens do placar. */
+  --space-4: 16px; /* Padding de painéis do HUD e horizontal de botões; margem da tela. */
+  --space-6: 24px; /* Entre grupos do HUD (ações × leituras). */
+  --space-8: 32px; /* Respiro de folhas sólidas (busca, pôster). */
+  --radius-0: 0px; /* Painéis do HUD, placar, barra de setores. */
+  --radius-xs: 2px; /* Botões, chips, controle de zoom. */
+  --radius-full: 9999px; /* Somente o ponto do AO VIVO. */
+  --tap-target: 44px; /* Altura/largura mínima de botões, zoom, setas e setores. */
+  --control-sm: 36px; /* Altura dos chips PINS e FOCO. */
+  --font-display: "Barlow Condensed", "Arial Narrow", "Roboto Condensed", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --text-wordmark: 800 18px/20px var(--font-display); /* A marca no cabeçalho, sempre em `ink`. */
+  --text-score: 800 40px/40px var(--font-display); /* Siglas e gols do placar, com algarismos tabulares. */
+  --text-cta: 700 15px/16px var(--font-display); /* Rótulos de botão. */
+  --text-hud: 500 12px/16px var(--font-mono); /* Leituras do visualizador, chips (PINS, FOCO) e setores. */
+  --text-label: 500 11px/14px var(--font-mono); /* Linha do evento, rótulos de contador, AO VIVO. */
+  --text-stat: 600 20px/24px var(--font-mono); /* Valores de contador (visitas, tags), algarismos tabulares. */
+  --text-clock: 600 13px/16px var(--font-mono); /* Minuto do jogo ao lado do placar. */
+  --text-body: 400 14px/20px var(--font-mono); /* Frases normais em caixa mista. */
+}
+.wordmark {
+  font-family: var(--font-display);
+  font-size: 18px;
+  line-height: 20px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+.score {
+  font-family: var(--font-display);
+  font-size: 40px;
+  line-height: 40px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.cta {
+  font-family: var(--font-display);
+  font-size: 15px;
+  line-height: 16px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.hud {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+.label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+}
+.stat {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.clock {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.body {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  letter-spacing: 0;
+}

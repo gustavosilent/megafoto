@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { cluster } from '~/shared/navigation'
 import { useGigapixel } from '~/composables/useGigapixel'
 import { useMegafotoState } from '~/composables/useMegafotoState'
 import type { FanTag } from '~/types/megafoto'
@@ -12,6 +13,7 @@ const {
   projectedMarkers,
   activeMarkerPosition,
   pendingPixelPosition,
+  guessPosition,
   focusTag
 } = useGigapixel(viewerContainerRef)
 
@@ -25,6 +27,12 @@ const {
   setActiveTag,
   setPosterTag
 } = useMegafotoState()
+
+// O clique sintetizado após o toque pode chegar quando o formulário já abriu.
+const { playing } = useHunt()
+const pinsInert = computed(() => playing.value || isPlacementMode.value || Boolean(pendingPoint.value))
+
+const groups = computed(() => cluster(projectedMarkers.value, currentZoom.value))
 
 const vignetteOpacity = computed(() =>
   isVignetteEnabled.value ? Math.max(0.72, Math.min(1, 1 - (currentZoom.value - 1.5) * 0.05)) : 0
@@ -89,25 +97,42 @@ function handleGeneratePoster(tag: FanTag): void {
     />
 
     <!-- Marcadores dos Torcedores sobre a Arquibancada -->
-    <div v-if="isPinsVisible" class="pointer-events-none absolute inset-0 z-20 overflow-hidden">
-      <UserTag
-        v-for="marker in projectedMarkers"
-        :key="marker.key"
-        :tag="marker.tag"
-        :x-px="marker.xPx"
-        :y-px="marker.yPx"
-        :is-open="false"
-        :show-marker="true"
-        :viewport-width="viewportWidth"
-        :viewport-height="viewportHeight"
-        @select="handleSelectTag"
-      />
+    <div
+      v-if="isPinsVisible"
+      :inert="pinsInert"
+      class="pointer-events-none absolute inset-0 z-20 overflow-hidden"
+      :class="{ 'opacity-30': pinsInert }"
+    >
+      <template v-for="{ marker, count } in groups" :key="marker.key">
+        <button v-if="count > 1" type="button" data-megafoto-overlay
+          class="pointer-events-auto absolute h-11 w-11 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-gremio font-bold text-black"
+          :style="{ left: marker.xPx + 'px', top: marker.yPx + 'px' }"
+          :aria-label="'Ampliar grupo de ' + count + ' marcações'"
+          @click.stop="getGigapixelBridge()?.flyTo(marker.tag.x, marker.tag.y, 8)">{{ count }}</button>
+        <UserTag v-else
+          :tag="marker.tag"
+          :x-px="marker.xPx"
+          :y-px="marker.yPx"
+          :is-open="false"
+          :show-marker="true"
+          :viewport-width="viewportWidth"
+          :viewport-height="viewportHeight"
+          @select="handleSelectTag"
+        />
+      </template>
+    </div>
+
+    <div v-if="playing && guessPosition" role="img" aria-label="Pin do desafio"
+      class="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-full text-[#F5C542] drop-shadow-lg"
+      :style="{ left: guessPosition.xPx + 'px', top: guessPosition.yPx + 'px' }">
+      <G3Icon name="pin" class="h-11 w-11 fill-black/90" />
     </div>
 
     <!-- Modal Aberto do Torcedor Selecionado (Acima dos Marcadores) -->
     <div class="pointer-events-none absolute inset-0 z-30 overflow-hidden">
       <UserTag
         v-if="activeTag && activeMarkerPosition"
+        :key="activeTag.id"
         :tag="activeTag"
         :x-px="activeMarkerPosition.xPx"
         :y-px="activeMarkerPosition.yPx"

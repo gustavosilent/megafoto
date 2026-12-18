@@ -28,15 +28,15 @@ export default defineEventHandler(async (event): Promise<{ tag: FanTag }> => {
   const cleanName = sanitizePlainText(parsed.data.name)
   const cleanSector = sanitizePlainText(parsed.data.sector)
   const cleanComment = sanitizePlainText(parsed.data.comment)
-  if (!cleanName || !cleanSector || !cleanComment) {
-    throw createError({ statusCode: 400, statusMessage: 'Preencha nome, setor e recado.' })
+  if (!cleanName || !cleanSector) {
+    throw createError({ statusCode: 400, statusMessage: 'Preencha nome e setor.' })
   }
 
   const db = getDb()
   if (db) {
     const [updated] = await db
       .update(tags)
-      .set({ name: cleanName, sector: cleanSector, comment: cleanComment })
+      .set({ story: null, name: cleanName, sector: cleanSector, comment: cleanComment })
       .where(eq(tags.id, id))
       .returning()
 

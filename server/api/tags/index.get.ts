@@ -19,6 +19,7 @@ function parseOptionalNumber(raw: unknown): number | undefined {
 }
 
 export default defineEventHandler(async (event): Promise<TagsApiResponse> => {
+  setHeader(event, 'Cache-Control', 'private, no-store')
   const query = getQuery(event)
   const callerToken = getOwnerToken(event)
 
@@ -77,6 +78,7 @@ export default defineEventHandler(async (event): Promise<TagsApiResponse> => {
       comment: row.comment,
       created_at:
         row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+      ...(callerToken && row.owner_token === callerToken ? { story: row.story } : {}),
       is_owner: Boolean(callerToken && row.owner_token && row.owner_token === callerToken)
     }))
 

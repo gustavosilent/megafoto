@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAnalytics } from '~/composables/useAnalytics'
 import { getGigapixelBridge, useMegafotoState } from '~/composables/useMegafotoState'
 import { buildTagShareUrl, formatDisplayDomain } from '~/shared/growth'
+import { cropColumns } from '~/shared/cropTiles'
 import { drawQrCodeOnCanvas } from '~/shared/qrCanvas'
 import type { FanTag, MatchConfig } from '~/types/megafoto'
 
@@ -10,32 +11,31 @@ const { activeMatch, posterTag, resolvedTexts, setPosterTag } = useMegafotoState
 const { $gsap } = useNuxtApp()
 const { trackEvent } = useAnalytics()
 const runtimeConfig = useRuntimeConfig()
+const metrics = useViewAnalytics()
 
-type PosterFormat = 'feed' | 'story'
+type PosterFormat = 'feed' | 'story' | 'square' | 'preview'
 
 const modalEl = ref<HTMLElement | null>(null)
 const activeFormat = ref<PosterFormat>('feed')
-const feedDataUrl = ref<string | null>(null)
-const storyDataUrl = ref<string | null>(null)
-const feedBlob = ref<Blob | null>(null)
-const storyBlob = ref<Blob | null>(null)
+const clean = ref(false)
+const personalize = ref(false)
+const activePreviewUrl = ref('')
+const activeBlob = ref<Blob | null>(null)
+const formatLabel = computed(() => {
+  const size = POSTER_SIZE[activeFormat.value]
+  return size.width + '×' + size.height
+})
 const isGenerating = ref(false)
 const downloadedThisOpen = ref(false)
 const canShareFiles = ref(false)
 const copiedLink = ref(false)
+const manualCopy = ref(false)
 const subscriberContact = ref('')
 const isSubscribing = ref(false)
 const subscriberStatus = ref<'idle' | 'saved' | 'error'>('idle')
 const subscriberMessage = ref('')
 let buildToken = 0
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
-
-const activePreviewUrl = computed(() =>
-  activeFormat.value === 'story' ? (storyDataUrl.value ?? feedDataUrl.value) : feedDataUrl.value
-)
-const activeBlob = computed(() =>
-  activeFormat.value === 'story' ? storyBlob.value : feedBlob.value
-)
 
 const shareBaseUrl = computed(() => {
   const configured = String(runtimeConfig.public.siteUrl || '').replace(/\/+$/, '')
@@ -58,7 +58,7 @@ const shareCaption = computed(() => {
   const tag = posterTag.value
   const texts = resolvedTexts.value
   if (!tag) return texts.posterBrand
-  return `Eu estava lá! ${texts.homeTeam} ${texts.homeScore} × ${texts.awayScore} ${texts.awayTeam} — encontre minha marcação (${tag.name}) na ${texts.posterBrand}: ${tagDeepLink.value}`
+  return `${texts.homeTeam} ${texts.homeScore} × ${texts.awayScore} ${texts.awayTeam} · ${texts.posterBrand} ${tagDeepLink.value}`
 })
 
 onMounted(() => {
@@ -75,7 +75,7 @@ onMounted(() => {
   try {
     if (localStorage.getItem('megafoto_subscribed') === '1') {
       subscriberStatus.value = 'saved'
-      subscriberMessage.value = 'Você será avisado na próxima Megafoto!'
+      subscriberMessage.value = 'Você será avisado quando sair a próxima foto do GREMIO360!'
     }
   } catch {
     // ignore storage errors
@@ -208,7 +208,6 @@ async function renderTilesRegion(
   const scale = 1 / 2 ** (maxZoom - z)
   const levelW = Math.max(1, Math.floor(imageWidth * scale))
   const levelH = Math.max(1, Math.floor(imageHeight * scale))
-  const cols = Math.max(1, Math.ceil(levelW / tileSize))
   const rows = Math.max(1, Math.ceil(levelH / tileSize))
 
   const dstAspect = dstW / dstH
@@ -226,51 +225,36 @@ async function renderTilesRegion(
     : Math.max(0, Math.min(levelW - cropW, focusX - cropW / 2))
   const startY = Math.max(0, Math.min(levelH - cropH, focusY - cropH / 2))
 
-  const minTx = Math.floor(startX / tileSize)
-  const maxTx = Math.floor((startX + cropW) / tileSize)
+  const columns = cropColumns(startX, cropW, levelW, tileSize)
   const minTy = Math.max(0, Math.floor(startY / tileSize))
-  const maxTy = Math.min(rows - 1, Math.floor((startY + cropH) / tileSize))
-
+  const maxTy = Math.min(rows - 1, Math.ceil((startY + cropH) / tileSize) - 1)
   const baseUrl = tilesBaseUrl.replace(/\/+$/, '')
-  const tileJobs: Array<Promise<{ tx: number; ty: number; img: HTMLImageElement | null }>> = []
-
-  for (let tx = minTx; tx <= maxTx; tx++) {
-    if (!wrapHorizontal && (tx < 0 || tx >= cols)) continue
-    const wrappedTx = wrapHorizontal ? ((tx % cols) + cols) % cols : tx
-    for (let ty = minTy; ty <= maxTy; ty++) {
-      const url = `${baseUrl}/${z}/${wrappedTx}/${ty}.jpg`
-      tileJobs.push(loadImage(url).then((img) => ({ tx, ty, img })))
-    }
-  }
-
-  const loaded = await Promise.all(tileJobs)
-  const validCount = loaded.filter((entry) => Boolean(entry.img)).length
-  if (validCount === 0) {
-    return { rendered: false, markerX: dstX + dstW / 2, markerY: dstY + dstH / 2 }
-  }
-
+  const jobs = columns.flatMap(column =>
+    Array.from({ length: maxTy - minTy + 1 }, (_, index) => ({ column, ty: minTy + index })))
   const scaleX = dstW / cropW
   const scaleY = dstH / cropH
-
+  let rendered = true
   ctx.save()
   ctx.beginPath()
   ctx.rect(dstX, dstY, dstW, dstH)
   ctx.clip()
   ctx.imageSmoothingEnabled = true
   ctx.imageSmoothingQuality = 'high'
-
-  for (const { tx, ty, img } of loaded) {
-    if (!img) continue
-    const dx = dstX + (tx * tileSize - startX) * scaleX
-    const dy = dstY + (ty * tileSize - startY) * scaleY
-    const dw = img.naturalWidth * scaleX
-    const dh = img.naturalHeight * scaleY
-    ctx.drawImage(img, dx, dy, dw + 0.5, dh + 0.5)
-  }
-  ctx.restore()
+  try {
+    for (let i = 0; i < jobs.length; i += 4) {
+      await Promise.all(jobs.slice(i, i + 4).map(async ({ column, ty }) => {
+        const img = await loadImage(`${baseUrl}/${z}/${column.x}/${ty}.jpg`)
+        if (!img) { rendered = false; return }
+        const dx = dstX + (column.offset - startX) * scaleX
+        const dy = dstY + (ty * tileSize - startY) * scaleY
+        const w = Math.min(column.width, img.naturalWidth)
+        ctx.drawImage(img, 0, 0, w, img.naturalHeight, dx, dy, w * scaleX + 0.5, img.naturalHeight * scaleY + 0.5)
+      }))
+    }
+  } finally { ctx.restore() }
 
   return {
-    rendered: true,
+    rendered,
     markerX: dstX + ((focusX - startX) / cropW) * dstW,
     markerY: dstY + ((focusY - startY) / cropH) * dstH
   }
@@ -407,6 +391,8 @@ function drawBroadcastScoreboard(
 }
 
 const POSTER_SIZE: Record<PosterFormat, { width: number; height: number; topShift: number; bottomShift: number }> = {
+  square: { width: 1080, height: 1080, topShift: 0, bottomShift: 0 },
+  preview: { width: 1200, height: 630, topShift: 0, bottomShift: 0 },
   feed: { width: 1080, height: 1350, topShift: 0, bottomShift: 0 },
   // 9:16 with room for Instagram Stories UI (profile header on top, reply bar at the bottom)
   story: { width: 1080, height: 1920, topShift: 170, bottomShift: 200 }
@@ -439,6 +425,25 @@ async function renderPoster(
       match && match.imageWidth > 0 ? match.imageHeight / match.imageWidth : 0.4
     const centerXNorm = Math.min(1, Math.max(0, tag.x))
     const centerYNorm = Math.min(1, Math.max(0, tag.y / imageAspect))
+
+    const date = match?.matchDate ? new Date(match.matchDate).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : ''
+    if (match && (clean.value || format === 'square' || format === 'preview')) {
+      const border = clean.value ? 0 : 92
+      const photo = await renderTilesRegion(ctx, match, centerXNorm, centerYNorm, 0.08,
+        0, border, width, height - border * 2)
+      if (!photo.rendered) return null
+      if (border) {
+        ctx.fillStyle = '#009FE3'
+        ctx.font = '800 44px Archivo, sans-serif'
+        ctx.fillText(match.title, 36, 61, width - 72)
+        ctx.fillStyle = '#fff'
+        ctx.font = '700 32px Archivo, sans-serif'
+        ctx.fillText([texts.posterBrand, date, tag.name].filter(Boolean).join(' · '), 36, height - 33, width - 165)
+        drawQrCodeOnCanvas(ctx, tagDeepLink.value, width - 100, height - 88, 84,
+          { fg: '#050505', bg: '#ffffff', paddingModules: 3 })
+      }
+      return { canvas, sponsorCount: 0 }
+    }
 
     let bgMarker = { markerX: width * 0.34, markerY: height * 0.42 }
     let previewImg: HTMLImageElement | null = null
@@ -629,13 +634,13 @@ async function renderPoster(
     const textMaxW = contentW - qrBoxSize - qrGap
 
     ctx.font = 'italic 400 34px "Inter", sans-serif'
-    const commentLines = layoutWrappedLines(ctx, `“${tag.comment}”`, textMaxW, 3)
+    const commentLines = tag.comment ? layoutWrappedLines(ctx, `“${tag.comment}”`, textMaxW, 3) : []
     const commentLineH = 46
     const commentBlockH = Math.max(1, commentLines.length) * commentLineH
 
     ;(ctx as CanvasRenderingContext2D & { fontStretch?: string }).fontStretch = 'condensed'
     ctx.font = '800 84px "Archivo", sans-serif'
-    const nameLines = layoutWrappedLines(ctx, tag.name.toUpperCase(), textMaxW, 2)
+    const nameLines = layoutWrappedLines(ctx, (tag.name || date).toUpperCase(), textMaxW, 2)
     const nameLineH = 82
     const nameBlockH = nameLines.length * nameLineH
 
@@ -819,70 +824,51 @@ function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob | null> {
   return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/png'))
 }
 
-async function buildPoster(tag: FanTag): Promise<void> {
-  if (!import.meta.client) return
-  const token = ++buildToken
-  const startedAt = performance.now()
+function clearPoster() {
+  buildToken++
+  if (activePreviewUrl.value) URL.revokeObjectURL(activePreviewUrl.value)
+  activePreviewUrl.value = ''
+  activeBlob.value = null
+}
+
+onBeforeUnmount(clearPoster)
+
+async function buildPoster(tag: FanTag) {
+  clearPoster()
+  const token = buildToken
+  const format = activeFormat.value
   isGenerating.value = true
-  feedDataUrl.value = null
-  storyDataUrl.value = null
-  feedBlob.value = null
-  storyBlob.value = null
-
-  const firstFormat: PosterFormat = activeFormat.value
-  const secondFormat: PosterFormat = firstFormat === 'story' ? 'feed' : 'story'
-
   try {
-    const first = await renderPoster(tag, firstFormat)
-    if (token !== buildToken || !first) return
-    const dataUrl = first.canvas.toDataURL('image/png')
-    const blob = await canvasToBlob(first.canvas)
-    if (token !== buildToken) return
-    if (firstFormat === 'story') {
-      storyDataUrl.value = dataUrl
-      storyBlob.value = blob
-    } else {
-      feedDataUrl.value = dataUrl
-      feedBlob.value = blob
-    }
-    trackEvent('poster_ready', {
-      generation_ms: Math.round(performance.now() - startedAt),
-      format: firstFormat,
-      has_sponsors: first.sponsorCount > 0,
-      sponsor_count: first.sponsorCount
-    })
+    const current = await $fetch<{ tag: FanTag | null }>('/api/tags/' + tag.id)
+    if (token !== buildToken || !current.tag) return
+    const source = current.tag.is_owner && personalize.value ? current.tag : { ...current.tag, name: '', comment: '' }
+    const result = await renderPoster(source, format)
+    if (token !== buildToken || !result) return
+    const blob = await canvasToBlob(result.canvas)
+    if (!blob || token !== buildToken) return
+    metrics.souvenir(format, [tag.id, clean.value, personalize.value].join(':'))
+    activeBlob.value = blob
+    activePreviewUrl.value = URL.createObjectURL(blob)
+    trackEvent('poster_ready', { format })
+  } catch {
+    // The ordinary link stays available if the browser cannot export a crop.
   } finally {
     if (token === buildToken) isGenerating.value = false
   }
-
-  // Render the secondary format in the background so switching 4:5 <-> 9:16 is instant on all devices.
-  try {
-    const second = await renderPoster(tag, secondFormat)
-    if (token !== buildToken || !second) return
-    const dataUrl = second.canvas.toDataURL('image/png')
-    const blob = await canvasToBlob(second.canvas)
-    if (token !== buildToken) return
-    if (secondFormat === 'story') {
-      storyDataUrl.value = dataUrl
-      storyBlob.value = blob
-    } else {
-      feedDataUrl.value = dataUrl
-      feedBlob.value = blob
-    }
-  } catch {
-    // Primary format remains ready.
-  }
 }
+
+watch([activeFormat, clean, personalize], () => {
+  if (posterTag.value) void buildPoster(posterTag.value)
+})
 
 watch(
   posterTag,
   async (tag) => {
     if (!tag) {
-      buildToken++
-      feedDataUrl.value = null
-      storyDataUrl.value = null
-      feedBlob.value = null
-      storyBlob.value = null
+      clearPoster()
+      clean.value = false
+      personalize.value = false
+      manualCopy.value = false
       downloadedThisOpen.value = false
       copiedLink.value = false
       return
@@ -890,7 +876,7 @@ watch(
     downloadedThisOpen.value = false
     copiedLink.value = false
     await nextTick()
-    if (modalEl.value && $gsap) {
+    if (modalEl.value && $gsap && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       $gsap.fromTo(
         modalEl.value,
         { opacity: 0, scale: 0.95, y: 16 },
@@ -908,13 +894,8 @@ function selectFormat(format: PosterFormat): void {
 }
 
 function posterFileName(): string {
-  const matchSlug = activeMatch.value?.slug || 'megafoto'
-  const userSlug = (posterTag.value?.name ?? '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '')
-  const suffix = activeFormat.value === 'story' ? '-stories' : ''
-  return `${matchSlug}-${userSlug || 'torcedor'}${suffix}.png`
+  const matchSlug = activeMatch.value?.slug || 'gremio360'
+  return `${matchSlug}-${activeFormat.value}.png`
 }
 
 function downloadPoster(): void {
@@ -930,9 +911,11 @@ function downloadPoster(): void {
   link.href = url
   link.download = posterFileName()
   link.click()
+  metrics.souvenir(activeFormat.value, '', true)
 }
 
 async function sharePoster(): Promise<void> {
+  metrics.share('native')
   const tag = posterTag.value
   const blob = activeBlob.value
   if (!tag || !blob || !import.meta.client) return
@@ -962,6 +945,7 @@ async function sharePoster(): Promise<void> {
 }
 
 function shareToWhatsApp(): void {
+  metrics.share('whatsapp')
   if (!import.meta.client || !posterTag.value) return
   trackEvent('poster_share', {
     tag_sector: posterTag.value.sector,
@@ -973,6 +957,7 @@ function shareToWhatsApp(): void {
 }
 
 function shareToX(): void {
+  metrics.share('x')
   if (!import.meta.client || !posterTag.value) return
   trackEvent('poster_share', {
     tag_sector: posterTag.value.sector,
@@ -984,9 +969,11 @@ function shareToX(): void {
 }
 
 async function copyDeepLink(): Promise<void> {
+  metrics.share('copy')
   if (!import.meta.client || !posterTag.value) return
   try {
     await navigator.clipboard.writeText(tagDeepLink.value)
+    manualCopy.value = false
     copiedLink.value = true
     if (copiedTimer) clearTimeout(copiedTimer)
     copiedTimer = setTimeout(() => {
@@ -998,7 +985,7 @@ async function copyDeepLink(): Promise<void> {
       outcome: 'copied'
     })
   } catch {
-    // fallback silently
+    manualCopy.value = true
   }
 }
 
@@ -1020,8 +1007,8 @@ async function handleSubscribe(): Promise<void> {
     )
     subscriberStatus.value = 'saved'
     subscriberMessage.value = res.alreadySubscribed
-      ? 'Você já está na lista da próxima Megafoto!'
-      : 'Pronto! Vamos avisar você na próxima Megafoto.'
+      ? 'Você já está na lista do GREMIO360!'
+      : 'Pronto! Vamos avisar você quando sair a próxima foto do GREMIO360.'
     subscriberContact.value = ''
     try {
       localStorage.setItem('megafoto_subscribed', '1')
@@ -1059,169 +1046,195 @@ function closePoster(): void {
 </script>
 
 <template>
-  <div
-    v-if="posterTag"
-    class="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md sm:p-4"
-    @click="closePoster"
-  >
-    <section
-      ref="modalEl"
-      class="max-h-[94dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/15 bg-[rgba(22,24,28,0.95)] p-4 font-ui shadow-2xl backdrop-blur-2xl sm:p-5"
-      @click.stop
+  <Teleport to="body">
+    <G3Dialog
+      v-if="posterTag"
+      layout="studio"
+      aria-label="Pôster"
+      @cancel.prevent="closePoster"
+      @click.self="closePoster"
     >
-      <div class="mb-3 flex items-center justify-between gap-2">
-        <div class="min-w-0">
-          <p class="font-mono text-[10px] uppercase tracking-widest text-[#009FE3]">
-            {{ resolvedTexts.posterBrand }} • POSTER COM QR CODE
-          </p>
-          <h3 class="truncate font-condensed text-2xl font-extrabold uppercase leading-tight tracking-normal text-white">
-            {{ posterTag.name }}
-          </h3>
-        </div>
-        <button
-          type="button"
-          aria-label="Fechar pôster"
-          class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/5 text-lg text-white/70 transition-colors hover:bg-white/15 hover:text-white"
-          @click="closePoster"
-        >
-          ×
-        </button>
-      </div>
-
-      <!-- Format switcher visible on all devices (4:5 Feed vs 9:16 Stories) -->
-      <div class="mb-3 grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-black/45 p-1 font-mono text-[10px] uppercase tracking-wider">
-        <button
-          type="button"
-          class="rounded-lg py-2 transition-colors"
-          :class="
-            activeFormat === 'story'
-              ? 'bg-[#009FE3] font-bold text-black'
-              : 'text-white/65 hover:text-white'
-          "
-          @click="selectFormat('story')"
-        >
-          STORIES (9:16)
-        </button>
-        <button
-          type="button"
-          class="rounded-lg py-2 transition-colors"
-          :class="
-            activeFormat === 'feed'
-              ? 'bg-[#009FE3] font-bold text-black'
-              : 'text-white/65 hover:text-white'
-          "
-          @click="selectFormat('feed')"
-        >
-          FEED (4:5)
-        </button>
-      </div>
-
-      <div class="overflow-hidden rounded-xl border border-white/15 bg-black/70">
-        <div
-          v-if="isGenerating || !activePreviewUrl"
-          class="flex aspect-[4/5] w-full items-center justify-center font-mono text-xs uppercase tracking-widest text-white/60"
-        >
-          GERANDO POSTER...
-        </div>
-        <img
-          v-else
-          :src="activePreviewUrl"
-          :alt="`Poster ${resolvedTexts.posterBrand} de ${posterTag.name}`"
-          class="mx-auto block max-h-[46dvh] w-auto object-contain"
-        />
-      </div>
-
-      <!-- Primary share / download actions -->
-      <div class="mt-3.5 flex gap-2.5">
-        <button
-          type="button"
-          :disabled="!activePreviewUrl || (canShareFiles && !activeBlob)"
-          class="flex-1 rounded-lg bg-[#009FE3] py-3 font-condensed text-base font-bold uppercase tracking-wide text-black transition-colors hover:bg-white disabled:opacity-50"
-          @click="onPrimaryAction"
-        >
-          {{
-            canShareFiles
-              ? activeBlob
-                ? `${resolvedTexts.posterShareLabel} (${activeFormat === 'story' ? 'STORIES' : 'FEED'})`
-                : 'GERANDO...'
-              : `${resolvedTexts.posterDownloadLabel} (${activeFormat === 'story' ? '9:16' : '4:5'})`
-          }}
-        </button>
-        <button
-          v-if="canShareFiles"
-          type="button"
-          :disabled="!activePreviewUrl"
-          class="rounded-lg border border-white/15 bg-white/5 px-4 py-3 font-mono text-[11px] uppercase text-white/85 transition-colors hover:bg-white/15 hover:text-white disabled:opacity-50"
-          @click="downloadPoster"
-        >
-          BAIXAR
-        </button>
-      </div>
-
-      <!-- Direct social & deep-link sharing bar (available on desktop & mobile alike) -->
-      <div class="mt-2.5 grid grid-cols-3 gap-2 font-mono text-[10px] uppercase tracking-wider">
-        <button
-          type="button"
-          class="flex items-center justify-center gap-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/10 py-2.5 text-emerald-300 transition-colors hover:bg-emerald-500/20 hover:text-white"
-          @click="shareToWhatsApp"
-        >
-          WHATSAPP
-        </button>
-        <button
-          type="button"
-          class="flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 py-2.5 text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-          @click="shareToX"
-        >
-          POSTAR NO X
-        </button>
-        <button
-          type="button"
-          class="flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 py-2.5 transition-colors"
-          :class="
-            copiedLink
-              ? 'border-[#009FE3] bg-[#009FE3]/20 text-[#33C6FF]'
-              : 'text-white/80 hover:bg-white/15 hover:text-white'
-          "
-          @click="copyDeepLink"
-        >
-          {{ copiedLink ? 'COPIADO ✓' : 'COPIAR LINK' }}
-        </button>
-      </div>
-
-      <p
-        v-if="!canShareFiles"
-        class="mt-2 text-center font-mono text-[10px] text-white/50"
+      <section
+        ref="modalEl"
+        class="g3-studio-panel flex w-full flex-col overflow-hidden font-ui sm:max-w-[460px] md:max-w-[840px]"
+        @click.stop
       >
-        Dica: baixe no formato 9:16 e poste nos Stories com o link da sua marcação!
-      </p>
-
-      <!-- Audience capture: Next Megafoto alert -->
-      <div class="mt-3.5 rounded-xl border border-white/10 bg-black/45 p-3">
-        <p class="font-mono text-[10px] uppercase tracking-wider text-[#009FE3]">
-          AVISE-ME DA PRÓXIMA MEGAFOTO
-        </p>
-        <p v-if="subscriberStatus === 'saved'" class="mt-1 font-mono text-[11px] text-emerald-300">
-          ✓ {{ subscriberMessage }}
-        </p>
-        <form v-else class="mt-2 flex gap-2" @submit.prevent="handleSubscribe">
-          <input
-            v-model="subscriberContact"
-            type="text"
-            placeholder="WhatsApp (DDD) ou e-mail"
-            class="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/60 px-3 py-2 text-xs text-white placeholder-white/35 focus:border-[#009FE3] focus:outline-none"
-          />
-          <button
-            type="submit"
-            :disabled="isSubscribing || !subscriberContact.trim()"
-            class="shrink-0 rounded-lg border border-[#009FE3]/60 bg-[#009FE3]/15 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#33C6FF] transition-colors hover:bg-[#009FE3] hover:text-black disabled:opacity-40"
+        <div class="g3-drawer-handle mx-auto mt-2.5 mb-1 shrink-0" aria-hidden="true" />
+        <header class="g3-drawer-header flex shrink-0 items-center justify-between gap-2 px-4 pt-3 pb-3 sm:px-5 sm:pt-4">
+          <div class="min-w-0">
+            <p class="font-mono text-[10px] uppercase tracking-widest text-accent">
+              {{ resolvedTexts.posterBrand }} • PÔSTER COM QR CODE
+            </p>
+            <h3 class="mt-0.5 truncate font-condensed text-2xl font-extrabold uppercase leading-tight tracking-normal text-[var(--ink)]">
+              {{ posterTag.name }}
+            </h3>
+          </div>
+          <G3Button
+            variant="quiet"
+            type="button"
+            aria-label="Fechar pôster"
+            class="g3-close"
+            @click="closePoster"
           >
-            {{ isSubscribing ? '...' : 'AVISAR' }}
-          </button>
-        </form>
-        <p v-if="subscriberStatus === 'error'" class="mt-1.5 font-mono text-[10px] text-red-300">
-          {{ subscriberMessage }}
-        </p>
-      </div>
-    </section>
-  </div>
+            ×
+          </G3Button>
+        </header>
+
+        <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 md:grid md:grid-cols-[minmax(0,1fr)_340px] md:items-start md:gap-5">
+          <!-- Coluna esquerda: Palco do pôster -->
+          <div class="space-y-2">
+            <div class="flex items-center justify-center overflow-hidden rounded-sm border border-[var(--line)] bg-[var(--bg)] p-2 sm:p-3">
+              <div
+                v-if="isGenerating || !activePreviewUrl"
+                class="flex aspect-[4/5] max-h-[40dvh] w-full items-center justify-center px-4 text-center font-mono text-xs uppercase tracking-widest text-[var(--ink-muted)] md:max-h-[60dvh]"
+              >
+                {{ isGenerating ? 'GERANDO POSTER...' : 'Não conseguimos gerar a foto. Tu pode copiar o link abaixo.' }}
+              </div>
+              <img
+                v-else
+                :src="activePreviewUrl"
+                :alt="`Poster ${resolvedTexts.posterBrand} de ${posterTag.name}`"
+                class="mx-auto block max-h-[40dvh] w-auto object-contain md:max-h-[60dvh]"
+              />
+            </div>
+            <p class="text-center font-mono text-[11px] tabular-nums uppercase tracking-wider text-[var(--ink-muted)]">
+              [ {{ formatLabel }} ]
+            </p>
+          </div>
+
+          <!-- Coluna direita: Controles, ações e alerta -->
+          <div class="mt-4 space-y-3 md:mt-0">
+            <div class="grid grid-cols-2 gap-1.5" role="group" aria-label="Formato do pôster">
+              <G3Button
+                v-for="fmt in [
+                  { id: 'story', label: 'STORIES (9:16)' },
+                  { id: 'feed', label: 'FEED (4:5)' },
+                  { id: 'square', label: 'Quadrado' },
+                  { id: 'preview', label: 'Prévia' }
+                ] as const"
+                :key="fmt.id"
+                variant="quiet"
+                type="button"
+                class="flex min-h-11 items-center justify-center rounded-sm border px-2 font-mono text-[11px] uppercase tracking-wider transition-colors"
+                :class="
+                  activeFormat === fmt.id
+                    ? 'border-[var(--celeste)] bg-[var(--celeste)] font-bold text-[var(--on-celeste)]'
+                    : 'border-[var(--line-strong)] bg-[var(--surface-raised)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                "
+                @click="selectFormat(fmt.id)"
+              >
+                {{ fmt.label }}
+              </G3Button>
+            </div>
+
+            <div class="flex flex-wrap gap-2 text-xs">
+              <label class="g3-check-chip flex-1">
+                <input v-model="clean" type="checkbox" class="h-4 w-4 accent-[var(--celeste)]" />
+                <span>Foto sem moldura</span>
+              </label>
+              <label v-if="posterTag.is_owner && !clean" class="g3-check-chip flex-1">
+                <input v-model="personalize" type="checkbox" class="h-4 w-4 accent-[var(--celeste)]" />
+                <span>Incluir meu nome e recado</span>
+              </label>
+            </div>
+
+            <!-- Primary share / download actions -->
+            <div class="flex gap-2">
+              <G3Button
+                variant="primary"
+                type="button"
+                :disabled="!activePreviewUrl || (canShareFiles && !activeBlob)"
+                class="flex-1"
+                @click="onPrimaryAction"
+              >
+                {{
+                  canShareFiles
+                    ? activeBlob
+                      ? `${resolvedTexts.posterShareLabel} (${formatLabel})`
+                      : 'GERANDO...'
+                    : `${resolvedTexts.posterDownloadLabel} (${formatLabel})`
+                }}
+              </G3Button>
+              <G3Button
+                v-if="canShareFiles"
+                type="button"
+                :disabled="!activePreviewUrl"
+                class="g3-small-action"
+                @click="downloadPoster"
+              >
+                BAIXAR
+              </G3Button>
+            </div>
+
+            <!-- Direct social & deep-link sharing bar -->
+            <div class="grid grid-cols-3 gap-2">
+              <G3Button
+                type="button"
+                class="g3-small-action w-full whitespace-nowrap !px-1.5 !border-emerald-400/35 !text-emerald-300"
+                @click="shareToWhatsApp"
+              >
+                WHATSAPP
+              </G3Button>
+              <G3Button
+                type="button"
+                class="g3-small-action w-full whitespace-nowrap !px-1.5"
+                @click="shareToX"
+              >
+                POSTAR NO X
+              </G3Button>
+              <G3Button
+                type="button"
+                class="g3-small-action w-full whitespace-nowrap !px-1.5"
+                :class="copiedLink ? '!border-[var(--celeste)] !text-accent' : ''"
+                @click="copyDeepLink"
+              >
+                {{ copiedLink ? 'COPIADO ✓' : 'COPIAR LINK' }}
+              </G3Button>
+            </div>
+
+            <input
+              v-if="manualCopy"
+              readonly
+              aria-label="Link da marcação"
+              class="w-full select-text px-2.5 py-2 font-mono text-xs text-[var(--ink)]"
+              :value="tagDeepLink"
+              @focus="($event.target as HTMLInputElement).select()"
+            />
+            <p v-if="!canShareFiles" class="text-center font-mono text-[11px] text-[var(--ink-muted)]">
+              Dica: baixe no formato 9:16 e poste nos Stories com o link da sua marcação!
+            </p>
+
+            <!-- Audience capture: Next Megafoto alert -->
+            <div class="g3-card-section space-y-2 p-3">
+              <p class="font-mono text-[10px] uppercase tracking-wider text-accent">
+                AVISE-ME DA PRÓXIMA FOTO DO GREMIO360
+              </p>
+              <p v-if="subscriberStatus === 'saved'" class="font-mono text-xs text-emerald-300">
+                ✓ {{ subscriberMessage }}
+              </p>
+              <form v-else class="flex gap-2" @submit.prevent="handleSubscribe">
+                <input
+                  v-model="subscriberContact"
+                  type="text"
+                  placeholder="WhatsApp (DDD) ou e-mail"
+                  class="min-w-0 flex-1 px-3 py-2 text-xs text-[var(--ink)] placeholder-white/35"
+                />
+                <G3Button
+                  type="submit"
+                  class="g3-small-action shrink-0 !border-[var(--celeste)] !text-accent"
+                  :loading="isSubscribing"
+                  :disabled="!subscriberContact.trim()"
+                >
+                  {{ isSubscribing ? '...' : 'AVISAR' }}
+                </G3Button>
+              </form>
+              <p v-if="subscriberStatus === 'error'" class="font-mono text-[11px] text-[#ffabae]">
+                {{ subscriberMessage }}
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </G3Dialog>
+  </Teleport>
 </template>

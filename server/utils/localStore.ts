@@ -24,6 +24,10 @@ const LEGACY_STATS_PATH = resolve(process.cwd(), '.data/stats.json')
 const LOCAL_META_PATH = resolve(process.cwd(), 'photos/tiles/meta.json')
 
 interface StoredLocalTag {
+  story?: string | null
+  reactions?: string[]
+  passport?: string
+  reported?: boolean
   id: string
   match_id: string
   x: number
@@ -35,7 +39,11 @@ interface StoredLocalTag {
   created_at: string
 }
 
+type Invitation = typeof import('../database/schema').invitations.$inferSelect
+
 interface LocalStoreSnapshot {
+  badges?: (typeof import('../database/schema').challengeBadges.$inferSelect)[]
+  invitations?: Invitation[]
   matches: MatchConfig[]
   tags: StoredLocalTag[]
   globalVisitors: number
@@ -125,7 +133,7 @@ function buildInitialStore(): LocalStoreSnapshot {
     imageWidth: meta.width,
     imageHeight: meta.height,
     tileSize: meta.tileSize,
-    wrapHorizontal: true,
+    wrapHorizontal: false,
     homeTeam,
     homeScore: legacyTexts.homeScore || '3',
     awayTeam,
@@ -229,6 +237,8 @@ function loadLocalStore(): LocalStoreSnapshot {
       const parsed = JSON.parse(readFileSync(LOCAL_STORE_PATH, 'utf-8')) as Partial<LocalStoreSnapshot>
       if (Array.isArray(parsed.matches) && parsed.matches.length > 0 && Array.isArray(parsed.tags)) {
         cachedStore = {
+          badges: parsed.badges || [],
+          invitations: parsed.invitations || [],
           matches: parsed.matches,
           tags: parsed.tags,
           globalVisitors: typeof parsed.globalVisitors === 'number' ? parsed.globalVisitors : 0,
@@ -415,6 +425,7 @@ export function deleteLocalMatch(id: string): { deleted: boolean; reason?: strin
   if (idx === -1) return { deleted: false, reason: 'Jogo não encontrado.' }
   store.matches.splice(idx, 1)
   store.tags = store.tags.filter((t) => t.match_id !== id)
+  store.badges = store.badges?.filter(b => b.matchId !== id)
   persistLocalStore(store)
   return { deleted: true }
 }
@@ -455,10 +466,20 @@ function toPublicTag(
     sector: record.sector,
     comment: record.comment,
     created_at: record.created_at,
+    ...(callerToken && record.owner_token === callerToken ? { story: record.story } : {}),
     is_owner: Boolean(callerToken && record.owner_token && record.owner_token === callerToken),
     match_title: m?.title,
     match_slug: m?.slug
   }
+}
+
+export function reportLocalTag(id: string, reported = true): boolean {
+  const store = loadLocalStore()
+  const tag = store.tags.find(t => t.id === id)
+  if (!tag || (reported && !store.matches.some(m => m.id === tag.match_id && m.isPublished))) return false
+  tag.reported = reported
+  persistLocalStore(store)
+  return true
 }
 
 export function queryLocalTags(
@@ -468,6 +489,8 @@ export function queryLocalTags(
     maxX?: number
     minY?: number
     maxY?: number
+    id?: string
+    includeReports?: boolean
     q?: string
     limit?: number
   },
@@ -480,6 +503,7 @@ export function queryLocalTags(
 
   return store.tags
     .filter((tag) => {
+      if (filter.id && tag.id !== filter.id) return false
       if (filter.matchId && tag.match_id !== filter.matchId) return false
       if (filter.minX !== undefined && tag.x < filter.minX) return false
       if (filter.maxX !== undefined && tag.x > filter.maxX) return false
@@ -492,8 +516,12 @@ export function queryLocalTags(
       }
       return true
     })
+    .sort((a, b) => filter.includeReports ? Number(!!b.reported) - Number(!!a.reported) : 0)
     .slice(0, limit)
-    .map((record) => toPublicTag(record, callerToken, byId))
+    .map(record => ({
+      ...toPublicTag(record, callerToken, byId),
+      ...(filter.includeReports ? { reported: !!record.reported, story: record.story } : {})
+    }))
 }
 
 export function findLocalTagByMatchAndOwner(
@@ -507,7 +535,41 @@ export function findLocalTagByMatchAndOwner(
   return found ? toPublicTag(found, ownerToken, byId) : null
 }
 
-export function addLocalTag(payload: CreateFanTagRequest, ownerToken: string): FanTag {
+export function localStories() {
+  const store = loadLocalStore()
+  store.badges ??= []
+  return { rows: store.tags, badges: store.badges, save: () => persistLocalStore(store) }
+}
+
+export function localPassport() {
+  const store = loadLocalStore()
+  return {
+    owned(owner: string) {
+      return store.tags.filter(t => t.owner_token === owner)
+        .map(t => ({ id: t.id, matchId: t.match_id, passport: t.passport }))
+    },
+    link(id: string, owner: string, passport: string, move = false) {
+      const row = store.tags.find(t => t.id === id && t.owner_token === owner)
+      if (!row) return false
+      if (!move && row.passport && row.passport !== passport) return 'conflict'
+      row.passport = passport
+      persistLocalStore(store)
+      return true
+    },
+    cards(passport: string) {
+      return store.tags.filter(t => t.passport === passport)
+        .map(t => ({ id: t.id, matchId: t.match_id }))
+    }
+  }
+}
+
+export function localInvitations() {
+  const store = loadLocalStore()
+  store.invitations ??= []
+  return { rows: store.invitations, save: () => persistLocalStore(store) }
+}
+
+export function addLocalTag(payload: CreateFanTagRequest, ownerToken: string, invite?: Invitation): FanTag {
   const store = loadLocalStore()
   const byId = new Map(store.matches.map((m) => [m.id, m]))
   const created: StoredLocalTag = {
@@ -520,6 +582,10 @@ export function addLocalTag(payload: CreateFanTagRequest, ownerToken: string): F
     comment: payload.comment.trim(),
     owner_token: ownerToken,
     created_at: new Date().toISOString()
+  }
+  if (invite) {
+    invite.tagId = created.id
+    invite.state = 'claimed'
   }
   store.tags.unshift(created)
   persistLocalStore(store)
@@ -542,6 +608,8 @@ export function updateLocalTag(
   existing.name = payload.name.trim()
   existing.sector = payload.sector.trim()
   existing.comment = payload.comment.trim()
+  existing.story = null
+  existing.reactions = []
   persistLocalStore(store)
   const byId = new Map(store.matches.map((m) => [m.id, m]))
   return { status: 'ok', tag: toPublicTag(existing, callerToken, byId) }

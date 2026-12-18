@@ -1,0 +1,76 @@
+<!-- @dsCard height=288 -->
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>GRÊMIO 360°</title>
+<style>
+  html, body { margin:0; height:100%; }
+  body { background:var(--bg); color:var(--ink); overflow:hidden; }
+  .cover { position:relative; width:960px; height:288px; overflow:hidden; background:var(--bg); }
+  .art { position:absolute; top:0; left:480px; width:480px; height:288px; overflow:hidden; }
+  .art svg { display:block; width:480px; height:288px; }
+  .c-celeste { fill:var(--celeste); }
+  .c-ink { fill:var(--ink); }
+  .c-live { fill:var(--live); }
+  .blk { rx:var(--radius-0); }
+  .plus { fill:none; stroke:var(--ink-dim); stroke-width:2; }
+  .plus.cut { stroke:var(--bg); }
+  .words { position:absolute; left:var(--space-6); bottom:var(--space-6); max-width:440px; }
+  .name { margin:0; font-family:var(--font-display); font-size:104px; line-height:.95; font-weight:800; letter-spacing:.01em; color:var(--ink); }
+  .tag { margin:var(--space-2) 0 0 2px; font-family:var(--font-sans); font-size:13px; line-height:18px; color:var(--ink-muted); }
+</style>
+</head>
+<body>
+<div class="cover">
+<div class="art" aria-hidden="true">
+<svg viewBox="0 0 480 288" width="480" height="288">
+<!--
+  blocks      celeste 96×248, 96×304 e 144×304 (as listras azuis da camisa, o maior peso) · ink 16×304 e 16×200 (os frisos brancos) · live 16×16 uma vez (só significa AO VIVO) · o preto é o próprio chão bg — ≈ 33% de 960×288
+  arrangement faixas verticais desiguais, sangrando no topo e à direita, como a camisa tricolor; bases de celeste-1 e live alinhadas a space-6 da borda
+  pattern     grade de cruzes (mira do HUD), de “leitura de instrumento, mono, COORD.”: 3 em ink-dim no chão, 25 vazadas na cor bg dentro da última listra
+  scales      vãos space-6; frisos space-4; listras 4× e 6× space-6; passo das cruzes space-6; quinas radius-0
+-->
+<rect class="c-celeste blk" x="24" y="-8" width="96" height="248"/>
+<rect class="c-ink blk" x="144" y="-8" width="16" height="304"/>
+<rect class="c-celeste blk" x="184" y="-8" width="96" height="304"/>
+<rect class="c-ink blk" x="304" y="-8" width="16" height="200"/>
+<rect class="c-live blk" x="304" y="224" width="16" height="16"/>
+<rect class="c-celeste blk" x="344" y="-8" width="144" height="304"/>
+<path class="plus" d="M44 264h8M48 260v8"/>
+<path class="plus" d="M68 264h8M72 260v8"/>
+<path class="plus" d="M92 264h8M96 260v8"/>
+<path class="plus cut" d="M364 168h8M368 164v8"/>
+<path class="plus cut" d="M388 168h8M392 164v8"/>
+<path class="plus cut" d="M412 168h8M416 164v8"/>
+<path class="plus cut" d="M436 168h8M440 164v8"/>
+<path class="plus cut" d="M460 168h8M464 164v8"/>
+<path class="plus cut" d="M364 192h8M368 188v8"/>
+<path class="plus cut" d="M388 192h8M392 188v8"/>
+<path class="plus cut" d="M412 192h8M416 188v8"/>
+<path class="plus cut" d="M436 192h8M440 188v8"/>
+<path class="plus cut" d="M460 192h8M464 188v8"/>
+<path class="plus cut" d="M364 216h8M368 212v8"/>
+<path class="plus cut" d="M388 216h8M392 212v8"/>
+<path class="plus cut" d="M412 216h8M416 212v8"/>
+<path class="plus cut" d="M436 216h8M440 212v8"/>
+<path class="plus cut" d="M460 216h8M464 212v8"/>
+<path class="plus cut" d="M364 240h8M368 236v8"/>
+<path class="plus cut" d="M388 240h8M392 236v8"/>
+<path class="plus cut" d="M412 240h8M416 236v8"/>
+<path class="plus cut" d="M436 240h8M440 236v8"/>
+<path class="plus cut" d="M460 240h8M464 236v8"/>
+<path class="plus cut" d="M364 264h8M368 260v8"/>
+<path class="plus cut" d="M388 264h8M392 260v8"/>
+<path class="plus cut" d="M412 264h8M416 260v8"/>
+<path class="plus cut" d="M436 264h8M440 260v8"/>
+<path class="plus cut" d="M460 264h8M464 260v8"/>
+</svg>
+</div>
+<div class="words">
+<h1 class="name">GRÊMIO<br>360°</h1>
+<p class="tag">Visualizador gigapixel interativo de arquibancada.</p>
+</div>
+</div>
+</body>
+</html>

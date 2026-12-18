@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict'
+
+export async function engagementJourney(page, origin, data) {
+  const { match } = await (await fetch(origin + '/api/matches/latest')).json()
+  const target = match.sectors[0].challenge
+  const headers = { 'content-type': 'application/json', 'x-megafoto-owner': crypto.randomUUID() }
+  const attempt = values => fetch(origin + '/api/challenge', {
+    method: 'POST', headers, body: JSON.stringify({ matchId: match.id, revision: target.revision,
+      challengeId: target.id, x: (target.left + target.right)/2, y: (target.top + target.bottom)/2, ...values })
+  })
+  const read = async headers => (await fetch(origin + '/api/engagement?matchId=' + match.id, { headers })).json()
+  assert.equal((await attempt({ revision: 'old' })).status, 404)
+  assert.equal((await attempt({ challengeId: 'missing' })).status, 404)
+  assert.equal((await (await attempt({ x: 0 })).json()).hit, false)
+  assert.deepEqual((await read(headers)).earned, [])
+  for (let i = 0; i < 2; i++) assert.equal((await (await attempt({})).json()).hit, true)
+  assert.deepEqual((await read(headers)).earned, [target.id])
+  const created = await fetch(origin + '/api/tags/create', { method: 'POST', headers,
+    body: JSON.stringify({ ...data, name: 'Campeão', matchId: match.id }) })
+  assert.equal(created.status, 201)
+  const { tag } = await created.json()
+  const guest = await read({})
+  assert.deepEqual(guest.earned, [])
+  assert.deepEqual(guest.badges[tag.id], [target.id])
+  assert.equal((await attempt({ challengeId: 'flag', x: .5, y: .15 })).status, 200)
+  assert.equal((await read({})).badges[tag.id].length, 2)
+  const post = (url, body, auth) => fetch(origin + '/api/' + url, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify(body)
+  })
+  const login = await post('admin/login', { password: 'fixture-only' })
+  const cookie = login.headers.get('set-cookie').split(';')[0]
+  assert.equal((await post('stories', { action: 'offer', id: tag.id }, headers)).status, 200)
+  assert.equal((await post('stories', { action: 'approve', id: tag.id, category: 'Torcida' }, { cookie })).status, 200)
+  await page.goto(origin + '/' + match.slug + '?tag=' + tag.id)
+  const card = page.locator('article[data-megafoto-overlay]')
+  await card.getByText('Segundo alvo', { exact: true }).waitFor()
+  await card.getByText('Encontra a bandeira', { exact: true }).waitFor()
+  await card.getByLabel('Curtir história · 0').click()
+  await card.getByLabel('Remover curtida · 1').waitFor()
+  await page.getByLabel('Fechar marcação').click()
+  await page.getByText('Histórias da arquibancada', { exact: true }).click()
+  await page.locator('article').getByLabel('Remover curtida · 1').waitFor()
+  await page.locator('article').getByLabel('2 troféus de desafio').waitFor()
+  assert.equal(await page.getByText('Denunciar', { exact: true }).count(), 0)
+  await page.locator('article').getByLabel('Remover curtida · 1').click()
+  await page.locator('article').getByLabel('Curtir história · 0').waitFor()
+  await page.locator('article').getByLabel('Curtir história · 0').click()
+  await page.locator('article').getByLabel('Remover curtida · 1').waitFor()
+  await page.getByLabel('Fechar histórias').click()
+  await page.reload()
+  await card.getByLabel('Remover curtida · 1').waitFor()
+  assert.deepEqual((await read({})).hearts[tag.id], { count: 1, liked: false })
+  await card.getByLabel('Remover curtida · 1').click()
+  await card.getByLabel('Curtir história · 0').waitFor()
+  await card.getByText('Denunciar marcação').click()
+  await card.getByText('Denúncia registrada').waitFor()
+  await card.getByLabel('Curtir história · 0').waitFor({ state: 'hidden' })
+  await fetch(origin + '/api/tags/' + tag.id, { method: 'DELETE', headers })
+  assert.equal((await read({})).badges[tag.id], undefined)
+}
