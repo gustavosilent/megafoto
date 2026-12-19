@@ -24,11 +24,13 @@ const {
 } = useMegafotoState()
 const { trackEvent } = useAnalytics()
 const metrics = useViewAnalytics()
+const passport = usePassport()
 const invitation = useInvitation()
 const { finding, claim, busy, link } = invitation
 
 const isSubmitting = ref(false)
 const errorMsg = ref<string | null>(null)
+const autoFilledFromPassport = ref(false)
 
 const form = reactive({
   name: '',
@@ -79,6 +81,17 @@ watch(
     if (!manualSector.value && activeMatch.value) {
       form.sector = sectorAt(activeMatch.value.sectors, val.x, val.y, panoramaRevision(activeMatch.value))
     }
+    if (
+      !form.name.trim() &&
+      passport.summary.value.signedIn &&
+      passport.summary.value.autoFillName &&
+      passport.summary.value.displayName.trim()
+    ) {
+      form.name = passport.summary.value.displayName.trim()
+      autoFilledFromPassport.value = true
+    } else {
+      autoFilledFromPassport.value = false
+    }
     adjusting.value = false
   },
   { immediate: true }
@@ -113,8 +126,10 @@ async function handleSubmit(): Promise<void> {
     prependTag(res.tag)
     metrics.submit(res.tag.id)
     if (claim.value) metrics.referral()
+    void passport.refreshPassport()
     form.name = ''
     form.comment = ''
+    autoFilledFromPassport.value = false
     setPendingPoint(null)
     setJustCreatedTagId(res.tag.id)
     setActiveTag(res.tag)
@@ -275,7 +290,11 @@ function cancelForm(): void {
                 required
                 placeholder="SEU NOME"
                 class="w-full px-3 py-1.5 font-condensed text-base font-bold uppercase tracking-wide text-[var(--ink)] placeholder-white/30 sm:py-2 sm:text-lg"
+                @input="autoFilledFromPassport = false"
               />
+              <span v-if="autoFilledFromPassport" class="mt-1 block font-mono text-[10px] text-accent">
+                Preenchido automaticamente pelo teu Passaporte.
+              </span>
             </G3Field>
 
             <G3Field class="block">

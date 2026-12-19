@@ -41,6 +41,27 @@ export async function passportJourney(page) {
   assert.equal(await panel.locator('a').count(), 5)
   await page.keyboard.press('Escape')
   await panel.waitFor({ state: 'hidden' })
+
+  // Verify /passaporte account page renders cleanly for logged-in supporter
+  const origin = new URL(page.url()).origin
+  await page.goto(origin + '/passaporte')
+  await page.getByText('Minha conta').first().waitFor()
+  await page.getByText('Passaporte ativo').waitFor()
+  await page.getByText('Nome para marcação automática').waitFor()
+  await page.getByText('E-mail de Magic Link e chave').waitFor()
+  await page.getByText('Desativar conta').waitFor()
+  const scrollMetrics = await page.evaluate(() => {
+    const el = document.querySelector('#__nuxt > div')
+    if (!el) return null
+    const overflowY = getComputedStyle(el).overflowY
+    el.scrollTop = el.scrollHeight
+    return { overflowY, scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
+  })
+  assert.equal(scrollMetrics?.overflowY, 'auto')
+  assert.ok(scrollMetrics.scrollHeight > scrollMetrics.clientHeight && scrollMetrics.scrollTop > 0, 'passaporte must scroll vertically to the bottom')
+  await page.getByRole('button', { name: 'Desativar meu Passaporte' }).scrollIntoViewIfNeeded()
+  const deactBox = await page.getByRole('button', { name: 'Desativar meu Passaporte' }).boundingBox()
+  assert.ok(deactBox && deactBox.y >= 0 && deactBox.y + deactBox.height <= page.viewportSize().height, 'bottom button must be reachable in viewport')
 }
 
 export async function challengeJourney(page, origin) {
@@ -48,6 +69,8 @@ export async function challengeJourney(page, origin) {
   await page.goto(origin + '/admin')
   await page.getByLabel('Senha de Administrador').fill('fixture-only')
   await page.locator('form button[type=submit]').click()
+  await page.locator('button').filter({ hasText: 'PASSAPORTES' }).first().click()
+  await page.getByText('DESATIVADOS').first().waitFor()
   await page.locator('button').filter({ hasText: 'JOGOS / FOTOS' }).first().click()
   await page.locator('article').filter({ hasText: 'CAPA PRINCIPAL' }).getByText('Desafios', { exact: true }).click()
   const editor = page.getByLabel('Desafio Tricolor', { exact: true })

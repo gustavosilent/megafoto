@@ -123,3 +123,89 @@ test('consolidated migration SQL is idempotent and supports all product queries'
     assert.equal(count.rows[0].total, 1)
   } finally { await db.close() }
 })
+
+test('passport accounts migration (0002) is idempotent and enforces active email uniqueness and unified ownership', async () => {
+  const db = new PGlite()
+  try {
+    await db.exec(`CREATE TABLE matches(id uuid PRIMARY KEY);
+      CREATE TABLE tags(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), match_id uuid REFERENCES matches(id),
+        owner_token text, name text NOT NULL, sector text NOT NULL, comment text NOT NULL, x real, y real);`)
+    const execSqlFile = async (filePath) => {
+      const raw = readFileSync(filePath, 'utf8')
+      const statements = raw
+        .replace(/--.*$/gm, '')
+        .split(';')
+        .map(s => s.trim())
+        .filter(Boolean)
+      for (const statement of statements) {
+        await db.exec(statement)
+      }
+    }
+    await execSqlFile('drizzle/0001_product_evolution.sql')
+    // Run 0002 twice to verify idempotency
+    await execSqlFile('drizzle/0002_passport_accounts.sql')
+    await execSqlFile('drizzle/0002_passport_accounts.sql')
+
+    const matchId = crypto.randomUUID()
+    await db.query('INSERT INTO matches VALUES ($1)', [matchId])
+
+    // Active account with email
+    const p1 = (await db.query(
+      `INSERT INTO passports (key_digest, display_name, recovery_email, email_verified_at, status)
+       VALUES ('key-1', 'Gustavo', 'torcedor@gremio.test', now(), 'active')
+       RETURNING id`
+    )).rows[0]
+
+    // Second active account with same email must fail partial unique index
+    await assert.rejects(
+      db.query(
+        `INSERT INTO passports (key_digest, display_name, recovery_email, status)
+         VALUES ('key-2', 'Outro', 'torcedor@gremio.test', 'active')`
+      )
+    )
+
+    // Deactivating p1 allows reusing email on a new active account
+    await db.query(`UPDATE passports SET status = 'deactivated', deactivated_at = now() WHERE id = $1`, [p1.id])
+    const p2 = (await db.query(
+      `INSERT INTO passports (key_digest, display_name, recovery_email, status)
+       VALUES ('key-2', 'Novo', 'torcedor@gremio.test', 'active')
+       RETURNING id`
+    )).rows[0]
+
+    await db.query(
+      `INSERT INTO passport_sessions (token_digest, passport_id, expires_at)
+       VALUES ('sess-1', $1, now() + interval '1 day')`,
+      [p2.id]
+    )
+    await db.query(
+      `INSERT INTO passport_magic_links (token_digest, passport_id, purpose, target_email, expires_at)
+       VALUES ('ml-1', $1, 'login', 'torcedor@gremio.test', now() + interval '15 minutes')`,
+      [p2.id]
+    )
+    const tagRow = (await db.query(
+      `INSERT INTO tags (match_id, owner_token, name, sector, comment, x, y, passport_id, passport_digest)
+       VALUES ($1, 'dev-1', 'Novo', 'Central', 'Dale', 0.5, 0.2, $2, 'key-2')
+       RETURNING id`,
+      [matchId, p2.id]
+    )).rows[0]
+    await db.query(
+      `INSERT INTO story_reactions (tag_id, actor, passport_id) VALUES ($1, 'act-1', $2)`,
+      [tagRow.id, p2.id]
+    )
+    await db.query(
+      `INSERT INTO challenge_badges (match_id, revision, challenge_id, owner_digest, passport_id)
+       VALUES ($1, 'rev', 'flag', 'own-1', $2)`,
+      [matchId, p2.id]
+    )
+    const summary = await db.query(
+      `SELECT count(DISTINCT t.id)::int AS tags, count(DISTINCT r.tag_id)::int AS likes, count(DISTINCT b.challenge_id)::int AS badges
+       FROM passports p
+       JOIN tags t ON t.passport_id = p.id
+       JOIN story_reactions r ON r.passport_id = p.id
+       JOIN challenge_badges b ON b.passport_id = p.id
+       WHERE p.id = $1`,
+      [p2.id]
+    )
+    assert.deepEqual(summary.rows[0], { tags: 1, likes: 1, badges: 1 })
+  } finally { await db.close() }
+})

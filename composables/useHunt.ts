@@ -3,6 +3,7 @@ import { getGigapixelBridge } from './useMegafotoState'
 
 export function provideHunt(metrics: ReturnType<typeof useViewAnalytics>, engagement: ReturnType<typeof provideEngagement>) {
   const { activeMatch, currentZoom, viewCenter, showNotice } = useMegafotoState()
+  const passport = usePassport()
   const playing = ref(false)
   const revision = computed(() => activeMatch.value ? panoramaRevision(activeMatch.value) : '')
   const targets = computed(() => playableChallenges(activeMatch.value?.sectors ?? [], revision.value))
@@ -67,7 +68,7 @@ export function provideHunt(metrics: ReturnType<typeof useViewAnalytics>, engage
     if (!playing.value || busy.value || !t || !pin.value || !matchId || engagement.data.value.earned.includes(t.id)) return
     busy.value = true
     try {
-      const result = await $fetch<{ hit: boolean }>('/api/challenge', {
+      const result = await $fetch<{ hit: boolean; passportLinked?: boolean }>('/api/challenge', {
         method: 'POST', body: { matchId, revision: revision.value, challengeId: t.id, ...pin.value }
       })
       if (matchId !== activeMatch.value?.id || t.id !== target.value?.id) return
@@ -80,9 +81,11 @@ export function provideHunt(metrics: ReturnType<typeof useViewAnalytics>, engage
       done.value.add(t.id)
       selected.value = ''
       metrics.huntComplete()
-      showNotice(completed.value ? 'Tu encontrou! Desafio Tricolor concluído.' : `Tu encontrou! ${count.value} de ${total.value} desafios.`)
+      const baseMsg = completed.value ? 'Tu encontrou! Desafio Tricolor concluído.' : `Tu encontrou! ${count.value} de ${total.value} desafios.`
+      const suffix = !passport.summary.value.signedIn ? ' Entra no Passaporte para salvar este badge na tua conta.' : ''
+      showNotice(baseMsg + suffix)
       try { localStorage.setItem(key(t.id), '1') } catch { /* Keep in memory. */ }
-      await engagement.refresh()
+      await Promise.all([engagement.refresh(), passport.refreshPassport()])
     } catch {
       feedback.value = 'Não conseguimos conferir. Tenta confirmar de novo.'
     } finally { busy.value = false }

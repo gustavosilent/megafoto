@@ -5,6 +5,7 @@ import { getDb } from '../utils/db'
 import { localStories } from '../utils/localStore'
 import { getMatchById } from '../utils/matchStore'
 import { getOrCreateOwnerToken } from '../utils/ownerAuth'
+import { resolveActivePassport } from '../utils/passportAuth'
 import { digest } from '../utils/invitations'
 import { assertRateLimit } from '../utils/rateLimit'
 
@@ -22,18 +23,24 @@ export default defineEventHandler(async event => {
   const target = playableChallenges(match.sectors, revision).find(t => t.id === challengeId)
   if (!target) throw createError({ statusCode: 404 })
   if (y > match.imageHeight / match.imageWidth || !hitTarget(target, x, y, revision)) return { hit: false }
+  const activePassport = await resolveActivePassport(event)
   const owner = digest(match.id + ':' + getOrCreateOwnerToken(event))
-  const badge = { matchId: match.id, revision, challengeId, owner }
+  const badge = { matchId: match.id, revision, challengeId, owner, passportId: activePassport?.id ?? null }
   const db = getDb()
   if (db) {
     await db.insert(challengeBadges).values(badge).onConflictDoNothing()
   } else {
     const store = localStories()
-    if (!store.badges.some(b => b.matchId === match.id && b.owner === owner &&
-      b.revision === revision && b.challengeId === challengeId)) {
+    const exists = store.badges.some(b =>
+      b.matchId === match.id &&
+      b.revision === revision &&
+      b.challengeId === challengeId &&
+      (b.owner === owner || Boolean(activePassport && b.passportId === activePassport.id))
+    )
+    if (!exists) {
       store.badges.push(badge)
       store.save()
     }
   }
-  return { hit: true }
+  return { hit: true, passportLinked: Boolean(activePassport) }
 })

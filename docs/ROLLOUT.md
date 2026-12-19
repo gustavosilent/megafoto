@@ -71,3 +71,27 @@ CREATE UNIQUE INDEX IF NOT EXISTS challenge_badge_idx
 ```
 
 No historical backfill from untrusted browser flags. Verify duplicate submissions, owner isolation, publication filtering and deletion before rollout. Roll back the client and endpoints together, retaining the additive table. A badge can precede a pin. Deleting a pin removes its public badge display. Adding a pin again with the same owner in that game restores the earned badges.
+
+## Passaporte Tricolor accounts, Magic Link & ownership unification (`drizzle/0002_passport_accounts.sql`)
+
+Prerequisite: `drizzle/0001_product_evolution.sql` must already be applied. Apply [`drizzle/0002_passport_accounts.sql`](../drizzle/0002_passport_accounts.sql) outside a `BEGIN ... COMMIT` block (it uses `CREATE INDEX CONCURRENTLY`) on a disposable/staging copy first, then verify `pg_index.indisvalid` for all 8 new indexes:
+
+- `passports_key_digest_idx`
+- `passports_active_email_idx` (partial unique index on `recovery_email` where `recovery_email IS NOT NULL AND status = 'active'`)
+- `passport_sessions_passport_idx`
+- `passport_magic_links_passport_idx`
+- `tags_passport_id_idx`
+- `tags_one_passport_idx`
+- `challenge_badge_passport_idx`
+- `story_passport_idx`
+
+### Backfill / legacy migration
+No destructive backfill is required. Existing rows carrying `tags.passport_digest` are **lazily migrated** into `passports` (and linked via `tags.passport_id`) the first time that key cookie or login code is presented.
+
+### Environment variables
+- `RESEND_API_KEY`: server-only Resend API key for Magic Link delivery (`POST https://api.resend.com/emails`).
+- `RESEND_FROM_EMAIL`: verified sender address (e.g. `Passaporte Tricolor <noreply@yourdomain.com>`).
+- In local JSON store mode (without `DATABASE_URL`) or when `G360_DISABLE_EXTERNAL_EMAIL=1`, emails are appended to `.data/dev-mail-outbox.json` instead of calling Resend.
+
+### Rollback
+Roll back application code and UI routes first (`/passaporte`, `/api/passport/*`, updated tag/story/challenge routes). Keep the additive tables (`passports`, `passport_sessions`, `passport_magic_links`) and nullable `passport_id` columns intact. Existing `tags.passport_digest` values remain untouched so older clients continue to recognize legacy stamps.

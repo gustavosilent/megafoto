@@ -314,3 +314,41 @@ git diff --check
 ```
 
 Capturas revisadas em `/private/tmp/mobile-clean-view.png`, `/private/tmp/mobile-stories-default.png` e `/private/tmp/mobile-stories-expanded.png`. Todos os 14 testes unitários/PGlite, `placement.mjs` e `qa.mjs` passaram. Falta commitar e abrir nova PR para deploy na Vercel, além de revalidar em dispositivo físico (iOS Safari / Android Chrome).
+
+## Passaporte Tricolor v2 · contas reais, merge, Magic Link (Resend), `/passaporte` e `/admin`
+
+Transformado o Passaporte Tricolor em sistema completo de login e persistência de dados, seguindo as 5 decisões aprovadas:
+1. Visitantes continuam podendo marcar presença, curtir e jogar o Desafio Tricolor sem bloqueio, com aviso claro para entrar/criar Passaporte; ao logar ou criar conta, tags, badges de desafio e likes da sessão são mesclados automaticamente (com resolução explícita em caso de conflito no mesmo jogo).
+2. Desativação suave da conta (`status = 'deactivated'`, bloqueando login por chave, arquivo ou Magic Link) com checkbox opcional para remover também as marcações públicas das fotos (`removePublicPins`).
+3. Recuperação por Magic Link exclusivamente via e-mail (sem WhatsApp).
+4. Envio via API HTTP do **Resend** (`RESEND_API_KEY`, `RESEND_FROM_EMAIL`, zero novas dependências npm). Em modo local JSON ou `G360_DISABLE_EXTERNAL_EMAIL=1`, grava em `.data/dev-mail-outbox.json` sem chamadas externas.
+5. Aba **PASSAPORTES** em `/admin` listando contas ativas e desativadas com contadores (`jogos`, `badges`, `likes`) e ação explícita de **REATIVAR CONTA** (ou desativar).
+
+### Principais entregas
+- **Schema & migração aditiva**: `passports`, `passport_sessions`, `passport_magic_links` e colunas `passport_id` em `tags`, `story_reactions` e `challenge_badges` (`server/database/schema.ts` + `drizzle/0002_passport_accounts.sql`, migração preguiçosa a partir de `tags.passport_digest` documentada em `docs/ROLLOUT.md`).
+- **Backend & autoria unificada**: `server/utils/mailer.ts`, `server/utils/passportStore.ts`, `server/utils/passportAuth.ts`, extensão retrocompatível de `server/utils/localStore.ts`, autoria unificada (`owner_token` OU `passport_id`) e auto-vínculo em `tags/create`, `tags/[id].{get,patch,delete}`, `tags/index`, `invitations`, `stories`, `challenge` e `engagement`.
+- **APIs**: `POST /api/passport` estendido (`create`, `resolve_conflict`, merge, `ACCOUNT_DEACTIVATED`, `KEY_UNAVAILABLE`), novos endpoints `GET /api/passport/session`, `GET/PATCH /api/passport/account`, `POST /api/passport/email`, `POST /api/passport/magic-link`, `POST /api/passport/verify-magic`, `POST /api/passport/rotate-key`, `POST /api/passport/deactivate` e `PATCH /api/admin/passports/[id]`.
+- **Frontend**: `composables/usePassport.ts`, `SupporterPassport.vue` (banner de status `SESSÃO NÃO LOGADA`/`PASSAPORTE ATIVO`, Magic Link, criação sem pin prévio, merge e conflitos, atalho `Minha conta`), preenchimento automático de nome em `TagForm.vue`, incentivo não bloqueante em `UserTag.vue`, avisos em `useHunt.ts` e `StoryHeart.vue`, nova página `/passaporte` e aba `PASSAPORTES` em `/admin`.
+
+### Correções encontradas durante a verificação
+- Envolvimento de `Passaporte` em `<span>` deslocava o `boundingBox().x` em `tests/tagging.mjs` (`57 !== 16`); corrigido mantendo o texto direto no `<G3Button>`.
+- Limite de 15 criações/5 min por IP em `tag-create` retornou `429` durante a execução combinada de `tests/passport.mjs`; ajustado apenas o fixture de teste para enviar `x-forwarded-for` distinto por dispositivo simulado (`deviceA`/`deviceB`), preservando intacto o rate limit de produção.
+- Container raiz de `/passaporte` usava `min-h-screen` sob `html, body, #__nuxt { height: 100%; overflow: hidden; }`; ajustado para `h-[100dvh] w-full overflow-y-auto overscroll-contain` com regressão de scroll em `tests/refinement.mjs`.
+- Pôsteres gerados com moldura (`SharePosterModal.vue`) passaram a exibir `resolvedTexts.splashTitle` centralizado no estilo da splash screen logo acima do placar (com regressão de pixels e captura revisada em `/private/tmp/poster-title-check.png` via `tests/souvenirs.mjs`).
+
+### Comandos finais aprovados
+```sh
+HOME=/tmp NUXT_TELEMETRY_DISABLED=1 npm run typecheck
+HOME=/tmp NUXT_TELEMETRY_DISABLED=1 npm run build -- --dotenv /private/tmp/g360-m6-empty.env
+! grep -rl 'styleguide' .output/server/chunks/build
+NODE_PATH=/private/tmp/g360-checks/node_modules node --test tests/design.mjs tests/branding.mjs tests/analytics.mjs tests/crops.mjs tests/database.mjs tests/navigation.mjs tests/qr.mjs
+CHECK_QR=1 NODE_PATH=/private/tmp/g360-pw/node_modules:/private/tmp/g360-checks/node_modules node tests/placement.mjs
+git diff --check
+```
+
+15/15 testes unitários e PGlite (incluindo `0002_passport_accounts.sql` em execução dupla e unicidade de e-mail ativo), toda a jornada Chromium (`placement.mjs`, incluindo `passport.mjs`, `/passaporte` e aba `PASSAPORTES` em `/admin`), typecheck, build e `git diff --check` passaram.
+
+### Riscos residuais e pendências externas
+- Aplicar `drizzle/0002_passport_accounts.sql` em staging/Neon fora de transação e validar `pg_index.indisvalid` antes de deploy.
+- Configurar `RESEND_API_KEY` e `RESEND_FROM_EMAIL` verificados na Vercel e testar entrega real de Magic Link (SPF/DKIM/DMARC).
+- Validar visualmente `/passaporte`, o drawer e a aba `PASSAPORTES` em dispositivos físicos (iOS Safari e Android Chrome) e com fontes online carregadas.

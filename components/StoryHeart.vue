@@ -2,6 +2,7 @@
 const props = defineProps<{ id: string }>()
 const { data, refresh } = useEngagement()
 const { showNotice } = useMegafotoState()
+const passport = usePassport()
 const metrics = useViewAnalytics()
 const heart = computed(() => data.value.hearts[props.id])
 const busy = ref(false)
@@ -13,8 +14,13 @@ async function toggleLike() {
     const result = await $fetch<{ saved: boolean }>('/api/stories', {
       method: 'POST', body: { action, id: props.id }
     })
-    if (result.saved && action === 'react') metrics.reaction()
-    await refresh()
+    if (result.saved && action === 'react') {
+      metrics.reaction()
+      if (!passport.summary.value.signedIn) {
+        showNotice('Curtida salva nesta sessão. Entra no Passaporte para acumular teus likes.')
+      }
+    }
+    await Promise.all([refresh(), passport.refreshPassport()])
   } catch { showNotice('Não conseguimos registrar a curtida. Tenta de novo.') }
   finally { busy.value = false }
 }

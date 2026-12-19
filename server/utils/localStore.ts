@@ -23,10 +23,54 @@ const LEGACY_TAGS_PATH = resolve(process.cwd(), '.data/tags.json')
 const LEGACY_STATS_PATH = resolve(process.cwd(), '.data/stats.json')
 const LOCAL_META_PATH = resolve(process.cwd(), 'photos/tiles/meta.json')
 
+export interface StoredLocalReaction {
+  actor: string
+  passportId?: string | null
+}
+
+export interface StoredLocalBadge {
+  matchId: string
+  revision: string
+  challengeId: string
+  owner: string
+  passportId?: string | null
+}
+
+export interface StoredLocalPassport {
+  id: string
+  keyDigest: string
+  displayName: string
+  autoFillName: boolean
+  recoveryEmail: string | null
+  emailVerifiedAt: string | null
+  status: 'active' | 'deactivated'
+  deactivatedAt: string | null
+  createdAt: string
+  lastSeenAt: string
+}
+
+export interface StoredLocalPassportSession {
+  tokenDigest: string
+  passportId: string
+  expiresAt: string
+  createdAt: string
+}
+
+export interface StoredLocalMagicLink {
+  tokenDigest: string
+  passportId: string
+  purpose: 'login' | 'verify_email'
+  targetEmail: string
+  expiresAt: string
+  usedAt: string | null
+  createdAt: string
+}
+
 interface StoredLocalTag {
   story?: string | null
-  reactions?: string[]
-  passport?: string
+  reactions?: Array<string | StoredLocalReaction>
+  passport?: string | null
+  passport_id?: string | null
   reported?: boolean
   id: string
   match_id: string
@@ -42,8 +86,11 @@ interface StoredLocalTag {
 type Invitation = typeof import('../database/schema').invitations.$inferSelect
 
 interface LocalStoreSnapshot {
-  badges?: (typeof import('../database/schema').challengeBadges.$inferSelect)[]
+  badges?: StoredLocalBadge[]
   invitations?: Invitation[]
+  passports?: StoredLocalPassport[]
+  passportSessions?: StoredLocalPassportSession[]
+  passportMagicLinks?: StoredLocalMagicLink[]
   matches: MatchConfig[]
   tags: StoredLocalTag[]
   globalVisitors: number
@@ -239,6 +286,9 @@ function loadLocalStore(): LocalStoreSnapshot {
         cachedStore = {
           badges: parsed.badges || [],
           invitations: parsed.invitations || [],
+          passports: parsed.passports || [],
+          passportSessions: parsed.passportSessions || [],
+          passportMagicLinks: parsed.passportMagicLinks || [],
           matches: parsed.matches,
           tags: parsed.tags,
           globalVisitors: typeof parsed.globalVisitors === 'number' ? parsed.globalVisitors : 0,
@@ -451,12 +501,38 @@ export function incrementLocalVisits(matchId: string): PlatformStats {
   return getLocalPlatformStats(matchId)
 }
 
+export function normalizeLocalReactions(raw?: Array<string | StoredLocalReaction>): StoredLocalReaction[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map((item) => typeof item === 'string' ? { actor: item, passportId: null } : item)
+}
+
+function isLocalTagOwned(
+  record: StoredLocalTag,
+  callerToken: string | null,
+  activePassportId: string | null,
+  activePassportDigest: string | null = null
+): boolean {
+  if (activePassportId) {
+    if (record.passport_id === activePassportId) return true
+    if (activePassportDigest && record.passport === activePassportDigest) return true
+  }
+  if (callerToken && record.owner_token && record.owner_token === callerToken) {
+    if (!record.passport_id && !record.passport) return true
+    if (activePassportId && record.passport_id === activePassportId) return true
+    if (activePassportDigest && record.passport === activePassportDigest) return true
+  }
+  return false
+}
+
 function toPublicTag(
   record: StoredLocalTag,
   callerToken: string | null,
-  matchesById: Map<string, MatchConfig>
+  matchesById: Map<string, MatchConfig>,
+  activePassportId: string | null = null,
+  activePassportDigest: string | null = null
 ): FanTag {
   const m = matchesById.get(record.match_id)
+  const owned = isLocalTagOwned(record, callerToken, activePassportId, activePassportDigest)
   return {
     id: record.id,
     match_id: record.match_id,
@@ -466,8 +542,8 @@ function toPublicTag(
     sector: record.sector,
     comment: record.comment,
     created_at: record.created_at,
-    ...(callerToken && record.owner_token === callerToken ? { story: record.story } : {}),
-    is_owner: Boolean(callerToken && record.owner_token && record.owner_token === callerToken),
+    ...(owned ? { story: record.story } : {}),
+    is_owner: owned,
     match_title: m?.title,
     match_slug: m?.slug
   }
@@ -494,7 +570,9 @@ export function queryLocalTags(
     q?: string
     limit?: number
   },
-  callerToken: string | null = null
+  callerToken: string | null = null,
+  activePassportId: string | null = null,
+  activePassportDigest: string | null = null
 ): FanTag[] {
   const store = loadLocalStore()
   const byId = new Map(store.matches.map((m) => [m.id, m]))
@@ -519,20 +597,25 @@ export function queryLocalTags(
     .sort((a, b) => filter.includeReports ? Number(!!b.reported) - Number(!!a.reported) : 0)
     .slice(0, limit)
     .map(record => ({
-      ...toPublicTag(record, callerToken, byId),
+      ...toPublicTag(record, callerToken, byId, activePassportId, activePassportDigest),
       ...(filter.includeReports ? { reported: !!record.reported, story: record.story } : {})
     }))
 }
 
 export function findLocalTagByMatchAndOwner(
   matchId: string,
-  ownerToken: string | null
+  ownerToken: string | null,
+  activePassportId: string | null = null,
+  activePassportDigest: string | null = null
 ): FanTag | null {
-  if (!ownerToken) return null
+  if (!ownerToken && !activePassportId) return null
   const store = loadLocalStore()
   const byId = new Map(store.matches.map((m) => [m.id, m]))
-  const found = store.tags.find((t) => t.match_id === matchId && t.owner_token === ownerToken)
-  return found ? toPublicTag(found, ownerToken, byId) : null
+  const found = store.tags.find((t) => t.match_id === matchId && (
+    (ownerToken && t.owner_token === ownerToken) ||
+    (activePassportId && (t.passport_id === activePassportId || (activePassportDigest && t.passport === activePassportDigest)))
+  ))
+  return found ? toPublicTag(found, ownerToken, byId, activePassportId, activePassportDigest) : null
 }
 
 export function localStories() {
@@ -541,23 +624,43 @@ export function localStories() {
   return { rows: store.tags, badges: store.badges, save: () => persistLocalStore(store) }
 }
 
+export function localPassportStore() {
+  const store = loadLocalStore()
+  store.passports ??= []
+  store.passportSessions ??= []
+  store.passportMagicLinks ??= []
+  store.badges ??= []
+  return {
+    tags: store.tags,
+    badges: store.badges,
+    passports: store.passports,
+    sessions: store.passportSessions,
+    magicLinks: store.passportMagicLinks,
+    matches: store.matches,
+    save: () => persistLocalStore(store)
+  }
+}
+
 export function localPassport() {
   const store = loadLocalStore()
   return {
     owned(owner: string) {
       return store.tags.filter(t => t.owner_token === owner)
-        .map(t => ({ id: t.id, matchId: t.match_id, passport: t.passport }))
+        .map(t => ({ id: t.id, matchId: t.match_id, passport: t.passport ?? undefined, passportId: t.passport_id ?? undefined }))
     },
-    link(id: string, owner: string, passport: string, move = false) {
+    link(id: string, owner: string, passport: string, move = false, passportId: string | null = null) {
       const row = store.tags.find(t => t.id === id && t.owner_token === owner)
       if (!row) return false
-      if (!move && row.passport && row.passport !== passport) return 'conflict'
+      if (!move && ((row.passport && row.passport !== passport) || (row.passport_id && passportId && row.passport_id !== passportId))) {
+        return 'conflict'
+      }
       row.passport = passport
+      if (passportId) row.passport_id = passportId
       persistLocalStore(store)
       return true
     },
-    cards(passport: string) {
-      return store.tags.filter(t => t.passport === passport)
+    cards(passport: string, passportId: string | null = null) {
+      return store.tags.filter(t => (passportId && t.passport_id === passportId) || t.passport === passport)
         .map(t => ({ id: t.id, matchId: t.match_id }))
     }
   }
@@ -569,7 +672,12 @@ export function localInvitations() {
   return { rows: store.invitations, save: () => persistLocalStore(store) }
 }
 
-export function addLocalTag(payload: CreateFanTagRequest, ownerToken: string, invite?: Invitation): FanTag {
+export function addLocalTag(
+  payload: CreateFanTagRequest,
+  ownerToken: string,
+  invite?: Invitation,
+  passport?: { id: string; keyDigest: string } | null
+): FanTag {
   const store = loadLocalStore()
   const byId = new Map(store.matches.map((m) => [m.id, m]))
   const created: StoredLocalTag = {
@@ -581,6 +689,8 @@ export function addLocalTag(payload: CreateFanTagRequest, ownerToken: string, in
     sector: payload.sector.trim(),
     comment: payload.comment.trim(),
     owner_token: ownerToken,
+    passport_id: passport?.id ?? null,
+    passport: passport?.keyDigest ?? null,
     created_at: new Date().toISOString()
   }
   if (invite) {
@@ -589,19 +699,21 @@ export function addLocalTag(payload: CreateFanTagRequest, ownerToken: string, in
   }
   store.tags.unshift(created)
   persistLocalStore(store)
-  return toPublicTag(created, ownerToken, byId)
+  return toPublicTag(created, ownerToken, byId, passport?.id ?? null, passport?.keyDigest ?? null)
 }
 
 export function updateLocalTag(
   id: string,
   payload: UpdateFanTagRequest,
   callerToken: string | null,
-  asAdmin = false
+  asAdmin = false,
+  activePassportId: string | null = null,
+  activePassportDigest: string | null = null
 ): { status: 'ok'; tag: FanTag } | { status: 'not_found' | 'forbidden' } {
   const store = loadLocalStore()
   const existing = store.tags.find((t) => t.id === id)
   if (!existing) return { status: 'not_found' }
-  if (!asAdmin && (!callerToken || !existing.owner_token || existing.owner_token !== callerToken)) {
+  if (!asAdmin && !isLocalTagOwned(existing, callerToken, activePassportId, activePassportDigest)) {
     return { status: 'forbidden' }
   }
 
@@ -612,19 +724,21 @@ export function updateLocalTag(
   existing.reactions = []
   persistLocalStore(store)
   const byId = new Map(store.matches.map((m) => [m.id, m]))
-  return { status: 'ok', tag: toPublicTag(existing, callerToken, byId) }
+  return { status: 'ok', tag: toPublicTag(existing, callerToken, byId, activePassportId, activePassportDigest) }
 }
 
 export function deleteLocalTag(
   id: string,
   callerToken: string | null,
-  asAdmin = false
+  asAdmin = false,
+  activePassportId: string | null = null,
+  activePassportDigest: string | null = null
 ): { status: 'ok' } | { status: 'not_found' | 'forbidden' } {
   const store = loadLocalStore()
   const idx = store.tags.findIndex((t) => t.id === id)
   if (idx === -1) return { status: 'not_found' }
   const existing = store.tags[idx]!
-  if (!asAdmin && (!callerToken || !existing.owner_token || existing.owner_token !== callerToken)) {
+  if (!asAdmin && !isLocalTagOwned(existing, callerToken, activePassportId, activePassportDigest)) {
     return { status: 'forbidden' }
   }
 

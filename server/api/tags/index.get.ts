@@ -10,6 +10,7 @@ import {
 } from '../../utils/matchStore'
 import { isValidUuid } from '../../utils/moderation'
 import { getOwnerToken } from '../../utils/ownerAuth'
+import { isTagOwnedByCaller, resolveActivePassport } from '../../utils/passportAuth'
 import type { FanTag, TagsApiResponse } from '~/types/megafoto'
 
 function parseOptionalNumber(raw: unknown): number | undefined {
@@ -22,6 +23,7 @@ export default defineEventHandler(async (event): Promise<TagsApiResponse> => {
   setHeader(event, 'Cache-Control', 'private, no-store')
   const query = getQuery(event)
   const callerToken = getOwnerToken(event)
+  const activePassport = await resolveActivePassport(event)
 
   const matchIdParam = typeof query.matchId === 'string' ? query.matchId.trim() : ''
   const slugParam = typeof query.slug === 'string' ? query.slug.trim() : ''
@@ -68,19 +70,22 @@ export default defineEventHandler(async (event): Promise<TagsApiResponse> => {
       getPlatformStats(match.id)
     ])
 
-    const mapped: FanTag[] = rows.map((row) => ({
-      id: row.id,
-      match_id: row.match_id,
-      x: row.x,
-      y: row.y,
-      name: row.name,
-      sector: row.sector,
-      comment: row.comment,
-      created_at:
-        row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
-      ...(callerToken && row.owner_token === callerToken ? { story: row.story } : {}),
-      is_owner: Boolean(callerToken && row.owner_token && row.owner_token === callerToken)
-    }))
+    const mapped: FanTag[] = rows.map((row) => {
+      const owned = isTagOwnedByCaller(row, callerToken, activePassport)
+      return {
+        id: row.id,
+        match_id: row.match_id,
+        x: row.x,
+        y: row.y,
+        name: row.name,
+        sector: row.sector,
+        comment: row.comment,
+        created_at:
+          row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+        ...(owned ? { story: row.story } : {}),
+        is_owner: owned
+      }
+    })
 
     return {
       tags: mapped,
@@ -95,7 +100,12 @@ export default defineEventHandler(async (event): Promise<TagsApiResponse> => {
   }
 
   const [localTags, stats] = await Promise.all([
-    Promise.resolve(queryLocalTags({ matchId: match.id, minX, maxX, minY, maxY, limit }, callerToken)),
+    Promise.resolve(queryLocalTags(
+      { matchId: match.id, minX, maxX, minY, maxY, limit },
+      callerToken,
+      activePassport?.id ?? null,
+      activePassport?.keyDigest ?? null
+    )),
     getPlatformStats(match.id)
   ])
 

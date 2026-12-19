@@ -1,11 +1,13 @@
 import { claimInvitation } from '../../utils/invitations'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, or } from 'drizzle-orm'
 import { tags } from '../../database/schema'
 import { getDb, isDatabaseConfigured } from '../../utils/db'
 import { addLocalTag, findLocalTagByMatchAndOwner } from '../../utils/localStore'
 import { getMatchById } from '../../utils/matchStore'
 import { sanitizePlainText } from '../../utils/moderation'
 import { getOrCreateOwnerToken } from '../../utils/ownerAuth'
+import { resolveActivePassport } from '../../utils/passportAuth'
+import { ensurePassportDisplayName } from '../../utils/passportStore'
 import { assertRateLimit } from '../../utils/rateLimit'
 import { findBlockedWord } from '../../utils/siteConfigStore'
 import { createTagBodySchema } from '../../utils/validators'
@@ -48,21 +50,35 @@ export default defineEventHandler(async (event): Promise<CreateTagApiResponse> =
   }
 
   const ownerToken = getOrCreateOwnerToken(event)
+  const activePassport = await resolveActivePassport(event)
   if (parsed.data.invitation) {
-    const result = await claimInvitation(parsed.data.invitation, ownerToken, {
-      matchId: match.id, x: parsed.data.x, y: parsed.data.y,
-      name: cleanName, sector: cleanSector, comment: cleanComment
-    })
+    const result = await claimInvitation(
+      parsed.data.invitation,
+      ownerToken,
+      {
+        matchId: match.id, x: parsed.data.x, y: parsed.data.y,
+        name: cleanName, sector: cleanSector, comment: cleanComment
+      },
+      activePassport ? { id: activePassport.id, keyDigest: activePassport.keyDigest } : null
+    )
+    if (activePassport && result.created) await ensurePassportDisplayName(activePassport, cleanName)
     setResponseStatus(event, result.created ? 201 : 200)
-    return { tag: result.tag, source: getDb() ? 'database' : 'local' }
+    return { tag: result.tag, source: getDb() ? 'database' : 'local', passportLinked: Boolean(activePassport) }
   }
   const db = getDb()
 
   if (db) {
+    const ownerCheck = activePassport
+      ? or(
+        eq(tags.owner_token, ownerToken),
+        eq(tags.passportId, activePassport.id),
+        eq(tags.passport, activePassport.keyDigest)
+      )
+      : eq(tags.owner_token, ownerToken)
     const [existingOwn] = await db
       .select({ id: tags.id })
       .from(tags)
-      .where(and(eq(tags.match_id, match.id), eq(tags.owner_token, ownerToken)))
+      .where(and(eq(tags.match_id, match.id), ownerCheck))
       .limit(1)
 
     if (existingOwn) {
@@ -84,7 +100,9 @@ export default defineEventHandler(async (event): Promise<CreateTagApiResponse> =
         name: cleanName,
         sector: cleanSector,
         comment: cleanComment,
-        owner_token: ownerToken
+        owner_token: ownerToken,
+        passportId: activePassport?.id ?? null,
+        passport: activePassport?.keyDigest ?? null
       })
       .onConflictDoNothing()
       .returning()
@@ -92,6 +110,8 @@ export default defineEventHandler(async (event): Promise<CreateTagApiResponse> =
     if (!inserted) {
       throw createError({ statusCode: 409, statusMessage: 'Conflict' })
     }
+
+    if (activePassport) await ensurePassportDisplayName(activePassport, cleanName)
 
     const mapped: FanTag = {
       id: inserted.id,
@@ -109,14 +129,19 @@ export default defineEventHandler(async (event): Promise<CreateTagApiResponse> =
     }
 
     setResponseStatus(event, 201)
-    return { tag: mapped, source: 'database' }
+    return { tag: mapped, source: 'database', passportLinked: Boolean(activePassport) }
   }
 
   if (isDatabaseConfigured()) {
     throw createError({ statusCode: 503, statusMessage: 'Banco de dados indisponível.' })
   }
 
-  const existingLocal = findLocalTagByMatchAndOwner(match.id, ownerToken)
+  const existingLocal = findLocalTagByMatchAndOwner(
+    match.id,
+    ownerToken,
+    activePassport?.id ?? null,
+    activePassport?.keyDigest ?? null
+  )
   if (existingLocal) {
     throw createError({
       statusCode: 409,
@@ -136,9 +161,13 @@ export default defineEventHandler(async (event): Promise<CreateTagApiResponse> =
       sector: cleanSector,
       comment: cleanComment
     },
-    ownerToken
+    ownerToken,
+    undefined,
+    activePassport ? { id: activePassport.id, keyDigest: activePassport.keyDigest } : null
   )
 
+  if (activePassport) await ensurePassportDisplayName(activePassport, cleanName)
+
   setResponseStatus(event, 201)
-  return { tag: created, source: 'local' }
+  return { tag: created, source: 'local', passportLinked: Boolean(activePassport) }
 })

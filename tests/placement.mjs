@@ -190,7 +190,7 @@ try {
   const { souvenirs } = await import("./souvenirs.mjs")
   await souvenirs(page)
   const { passport } = await import("./passport.mjs")
-  await passport(origin, data, match, tag)
+  await passport(origin, data, match, tag, cwd)
   const { stories } = await import("./stories.mjs")
   await stories(origin, data)
   const events = await page.evaluate(() => window.metrics)
