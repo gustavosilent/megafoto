@@ -209,15 +209,37 @@ try {
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 740 })
     await place.click({ trial: true })
-    await page.getByText('Passaporte', { exact: true }).click({ trial: true })
+    const passportBtn = page.getByText('Passaporte', { exact: true })
+    const storiesBtn = page.getByRole('button', { name: 'Histórias da arquibancada', exact: true })
+    await passportBtn.click({ trial: true })
+    await storiesBtn.click({ trial: true })
     const tools = [page.getByLabel('Aumentar zoom'), page.getByLabel('Diminuir zoom'), page.getByRole('button', { name: 'Mapa', exact: true })]
-    let last = await page.getByText('Passaporte', { exact: true }).boundingBox()
-    for (const control of tools) {
-      await control.click({ trial: true })
-      const box = await control.boundingBox()
-      assert.ok(last.x + last.width <= box.x, 'control overlap at ' + width)
-      if (control !== tools[0]) assert.equal(last.y, box.y)
-      last = box
+    if (width < 640) {
+      for (const control of tools) assert.equal(await control.isVisible(), false, 'desktop control should hide on mobile at ' + width)
+      assert.equal(await page.getByLabel('Setores do estádio').isVisible(), false, 'sector nav should hide on mobile at ' + width)
+      const pBox = await passportBtn.boundingBox()
+      const sBox = await storiesBtn.boundingBox()
+      assert.ok(pBox && sBox)
+      assert.equal(pBox.y, sBox.y)
+      assert.ok(Math.abs(pBox.width - sBox.width) <= 2, 'passport and stories widths must match on mobile')
+      assert.ok(pBox.height >= 44 && sBox.height >= 44)
+      const dockBoxes = await page.locator('.viewer-dock button:visible').evaluateAll(els =>
+        els.map(el => ({ w: el.getBoundingClientRect().width, h: el.getBoundingClientRect().height }))
+      )
+      assert.ok(dockBoxes.length >= 2)
+      for (const box of dockBoxes) {
+        assert.ok(box.h >= 44)
+        assert.ok(Math.abs(box.w - dockBoxes[0].w) <= 2, 'dock buttons should share width on mobile at ' + width)
+      }
+    } else {
+      let last = await passportBtn.boundingBox()
+      for (const control of tools) {
+        await control.click({ trial: true })
+        const box = await control.boundingBox()
+        assert.ok(last.x + last.width <= box.x, 'control overlap at ' + width)
+        if (control !== tools[0]) assert.equal(last.y, box.y)
+        last = box
+      }
     }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
   }

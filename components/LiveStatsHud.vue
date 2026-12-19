@@ -36,9 +36,9 @@ const showGlobalRows = computed(
     <!-- Painel de estatísticas compacto no mobile, detalhado no desktop -->
     <aside
       aria-label="Estatísticas do jogo"
-      class="rounded-sm border border-white/15 bg-black/70 px-2.5 py-1.5 shadow-2xl backdrop-blur-xl sm:min-w-[196px] sm:px-3.5 sm:py-2.5"
+      class="rounded-sm border border-white/15 bg-black/70 px-1.5 py-0 shadow-2xl backdrop-blur-xl sm:min-w-[196px] sm:px-3.5 sm:py-2.5"
     >
-      <G3Button variant="quiet" type="button" class="flex items-center justify-end gap-1.5 sm:hidden text-[10px] font-mono uppercase tracking-wider text-white/80" :aria-expanded="expanded" aria-label="Estatísticas do jogo" @click="expanded = !expanded">
+      <G3Button variant="quiet" type="button" class="flex min-h-11 items-center justify-center gap-1.5 px-2 font-mono text-[10px] uppercase tracking-wider text-white/80 sm:hidden" :aria-expanded="expanded" aria-label="Estatísticas do jogo" @click="expanded = !expanded">
         DADOS {{ expanded ? '−' : '+' }}
       </G3Button>
       <dl :class="expanded ? 'max-sm:absolute max-sm:bottom-full max-sm:right-0 max-sm:mb-2 max-sm:w-36 max-sm:rounded-sm max-sm:bg-black/95 max-sm:p-2' : 'max-sm:hidden'" class="space-y-0.5 text-[10px] uppercase tracking-wide sm:text-[11px]">

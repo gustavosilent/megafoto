@@ -562,15 +562,7 @@ function elementOf(el: Element | import('vue').ComponentPublicInstance | null): 
       <p class="mt-1 mb-3 text-sm leading-relaxed text-[var(--ink-muted)]">
         Escolhe teu setor, aproxima a foto e encontra teu lugar.
       </p>
-      <select
-        aria-label="Me encontrar"
-        class="h-11 w-full rounded-sm border border-[var(--celeste)] bg-[var(--celeste)] px-3 font-condensed text-base font-bold uppercase tracking-wide text-[var(--on-celeste)]"
-        @change="chooseSector"
-      >
-        <option value="" selected disabled>Me encontrar</option>
-        <option v-for="(sector, i) in matchSectors" :key="sector.id" :value="i">{{ sector.label }}</option>
-      </select>
-      <G3Button variant="quiet" class="mt-2 h-11 w-full font-mono text-xs uppercase tracking-wider text-[var(--ink-muted)] hover:text-[var(--ink)]" type="button" @click="dismissHint">
+      <G3Button variant="primary" class="font-mono text-[12px] mt-2 h-11 w-full font-mono text-xs uppercase tracking-wider text-[var(--ink-muted)] hover:text-[var(--ink)]" type="button" @click="dismissHint">
         Explorar livremente
       </G3Button>
     </aside>
@@ -839,8 +831,7 @@ function elementOf(el: Element | import('vue').ComponentPublicInstance | null): 
     <!-- Fase 3 — Zoom (direita) -->
     <G3ZoomControl
       :ref="el => zoomControlsEl = elementOf(el)"
-      class="fixed right-3 top-[calc(102px+env(safe-area-inset-top))] z-30 flex items-center gap-1 has-[[aria-expanded=true]]:z-[52] sm:right-4 md:top-[calc(56px+env(safe-area-inset-top))]"
-      :class="isOverlayCardOpen ? 'max-sm:hidden' : ''"
+      class="fixed right-3 top-[calc(102px+env(safe-area-inset-top))] z-30 hidden items-center gap-1 has-[[aria-expanded=true]]:z-[52] sm:right-4 sm:flex md:top-[calc(56px+env(safe-area-inset-top))]"
     >
       <G3Button
         type="button"
@@ -865,20 +856,30 @@ function elementOf(el: Element | import('vue').ComponentPublicInstance | null): 
     <div
       v-show="!playing"
       ref="actionDockEl"
-      class="viewer-dock fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom))] left-3 z-30 flex flex-col items-start gap-2 sm:bottom-[calc(3.5rem+env(safe-area-inset-bottom))] sm:left-4 lg:flex-row lg:items-center"
+      class="viewer-dock fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] left-3 z-30 grid w-[min(236px,calc(100vw-112px))] grid-cols-1 gap-1.5 sm:bottom-[calc(3.5rem+env(safe-area-inset-bottom))] sm:left-4 sm:w-[244px] lg:flex lg:w-auto lg:flex-row lg:items-center lg:gap-2"
       :class="isOverlayCardOpen ? 'max-sm:hidden' : ''"
     >
-      <G3Button v-if="huntTarget && !isPlacementMode && !isOverlayCardOpen && !showHint && !incoming" :disabled="!hunt.remaining.value.length || hunt.busy.value"
-        @click="hunt.start">
+      <G3Button
+        v-if="huntTarget && !isPlacementMode && !isOverlayCardOpen && !showHint && !incoming"
+        class="w-full !justify-start whitespace-nowrap lg:w-auto lg:!justify-center"
+        :disabled="!hunt.remaining.value.length || hunt.busy.value"
+        @click="hunt.start"
+      >
         <G3Icon name="trophy" /><span>{{ completed ? (hunt.remaining.value.length ? 'Validar distintivo' : 'Desafio concluído') : 'Desafio Tricolor' }}</span>
         <span v-if="hunt.total.value > 1" class="font-mono text-xs">{{ hunt.count.value }}/{{ hunt.total.value }}</span>
       </G3Button>
-      <G3Button v-if="!isPlacementMode && !pendingPoint" type="button" @click="invitation.start">
+      <G3Button
+        v-if="!isPlacementMode && !pendingPoint"
+        type="button"
+        class="w-full !justify-start whitespace-nowrap lg:w-auto lg:!justify-center"
+        @click="invitation.start"
+      >
         <G3Icon name="friend" />Encontrar um amigo
       </G3Button>
-      <G3Button v-if="!finding"
+      <G3Button
+        v-if="!finding"
         type="button"
-        class="sm:text-base"
+        class="w-full !justify-start whitespace-nowrap lg:w-auto lg:!justify-center"
         :class="ownTag ? 'owner' : 'primary'"
         @click="handleTagSelfCta"
       >
@@ -891,7 +892,7 @@ function elementOf(el: Element | import('vue').ComponentPublicInstance | null): 
     <!-- Fase 3 — Live stats (inferior direito) -->
     <div
       ref="statsHudEl"
-      class="fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom))] right-3 z-30 sm:bottom-[calc(3.5rem+env(safe-area-inset-bottom))] sm:right-4"
+      class="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] right-3 z-30 sm:bottom-[calc(3.5rem+env(safe-area-inset-bottom))] sm:right-4"
       :class="isOverlayCardOpen ? 'max-sm:hidden' : ''"
     >
       <LiveStatsHud />
@@ -901,7 +902,7 @@ function elementOf(el: Element | import('vue').ComponentPublicInstance | null): 
     <G3SectorNav
       :ref="el => bottomBarEl = elementOf(el)"
       aria-label="Setores do estádio"
-      class="fixed inset-x-0 bottom-0 z-30 grid h-11 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 border-t border-white/10 bg-black/80 px-2.5 font-mono text-[10px] uppercase tracking-normal backdrop-blur-md sm:h-11 sm:px-4 sm:text-[11px] sm:tracking-wider"
+      class="fixed inset-x-0 bottom-0 z-30 hidden h-11 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 border-t border-white/10 bg-black/80 px-2.5 font-mono text-[10px] uppercase tracking-normal backdrop-blur-md sm:grid sm:h-11 sm:px-4 sm:text-[11px] sm:tracking-wider"
     >
       <G3Button variant="quiet"
         type="button"
