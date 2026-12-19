@@ -370,6 +370,10 @@ export function useGigapixel(containerRef: Ref<HTMLElement | null>) {
         return
       }
 
+      if (!isPlacementMode.value && !pendingPoint.value) {
+        return
+      }
+
       const existingOwn = tags.value.find((t) => t.is_owner)
       if (link.value) return
       if (existingOwn && !finding.value) {

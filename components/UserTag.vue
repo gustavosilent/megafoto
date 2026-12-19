@@ -159,7 +159,7 @@ const cardStyle = computed(() => {
     return {
       width: `${cardW}px`,
       left: `${(vw - cardW) / 2}px`,
-      bottom: 'calc(52px + env(safe-area-inset-bottom))'
+      bottom: 'calc(12px + env(safe-area-inset-bottom))'
     }
   }
 

@@ -293,3 +293,24 @@ Todos os 14 testes unitários e PGlite, a jornada completa em Chromium (`placeme
 1. Executar a pré-checagem de duplicados de `owner_token` e aplicar [drizzle/0001_product_evolution.sql](../drizzle/0001_product_evolution.sql) em uma cópia de staging/Neon fora de transação, conferindo `pg_index.indisvalid`.
 2. Validar em aparelhos físicos (iOS Safari e Android Chrome): pinça/zoom, teclado virtual, compartilhamento nativo, download real de pôster/chave, leitura de QR Code e fontes web carregadas.
 3. Revisar moderação de Histórias/denúncias, custódia do código de Passaporte e consentimento de analytics antes de publicar.
+
+## Pós-merge · correções mobile, navegação livre e handle interativo
+
+Após o merge da PR #5, o teste em produção/mobile apontou 4 bugs e excesso de controles no celular. Todos foram corrigidos localmente com regressões:
+
+- **Bug 1 e Bug 2 (`composables/useGigapixel.ts`)**: `canvas-click` agora exige `isPlacementMode` ou `pendingPoint` ativo (fora do desafio e do fechamento do cartão aberto). Torcedores já marcados navegam livremente sem reabrir o próprio pin ao tocar na foto, e o formulário de marcação só abre após escolher `MARCAR MINHA PRESENÇA` (ou `Encontrar um amigo`).
+- **Layout mobile e uniformidade de botões (Bug 3)**: ocultados `+`, `−`, `MAPA` e barra de setores inferior no mobile (`< 640px`), mantendo-os em `>= 640px`. `Passaporte` e `Histórias` foram reposicionados lado a lado (2 colunas iguais) logo abaixo do placar no celular e `244px` em coluna única no desktop. Os botões do dock inferior (`Desafio Tricolor`, `Encontrar um amigo`, `MARCAR MINHA PRESENÇA`/`VER MINHA MARCAÇÃO`) e `DADOS +` foram alinhados na mesma largura/altura (`44px`) sem barra de setores no rodapé. O `translateY` de entrada em `.g3-photo-card` foi ajustado para `8px` para nunca ultrapassar a margem inferior de `12px` em `320×568` (falha reproduzida e corrigida em `tests/tagging.mjs`).
+- **Bug 4 (`composables/useBottomSheet.ts`)**: o handle superior dos bottom sheets (`SupporterStories`, `FanSearchModal`, `SupporterPassport`, `SharePosterModal`) virou controle interativo acessível por toque, arrasto e teclado (toque expande/recolhe; arrasto para cima expande; arrasto para baixo fecha).
+
+```sh
+HOME=/tmp NUXT_TELEMETRY_DISABLED=1 npm run typecheck
+HOME=/tmp NUXT_TELEMETRY_DISABLED=1 npm run build -- --dotenv /private/tmp/g360-m6-empty.env
+! grep -rl 'styleguide' .output/server/chunks/build
+NODE_PATH=/private/tmp/g360-checks/node_modules node --test tests/{design,branding,analytics,crops,database,navigation,qr}.mjs
+CHECK_QR=1 NODE_PATH=/private/tmp/g360-pw/node_modules:/private/tmp/g360-checks/node_modules node tests/placement.mjs
+QA_PORT=4323 npm run qa >/private/tmp/mobile-qa.log 2>&1
+QA_PORT=4323 QA_SCREENSHOT=/private/tmp/mobile-clean-view.png QA_STORIES=/private/tmp/mobile-stories-default.png QA_STORIES_EXPANDED=/private/tmp/mobile-stories-expanded.png NODE_PATH=/private/tmp/g360-pw/node_modules node tests/qa.mjs
+git diff --check
+```
+
+Capturas revisadas em `/private/tmp/mobile-clean-view.png`, `/private/tmp/mobile-stories-default.png` e `/private/tmp/mobile-stories-expanded.png`. Todos os 14 testes unitários/PGlite, `placement.mjs` e `qa.mjs` passaram. Falta commitar e abrir nova PR para deploy na Vercel, além de revalidar em dispositivo físico (iOS Safari / Android Chrome).

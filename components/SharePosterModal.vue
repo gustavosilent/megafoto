@@ -1035,6 +1035,7 @@ function onPrimaryAction(): void {
 }
 
 function closePoster(): void {
+  sheet.reset()
   if (posterTag.value) {
     trackEvent('poster_close', {
       downloaded: downloadedThisOpen.value,
@@ -1043,6 +1044,7 @@ function closePoster(): void {
   }
   setPosterTag(null)
 }
+const sheet = useBottomSheet(closePoster)
 </script>
 
 <template>
@@ -1057,9 +1059,25 @@ function closePoster(): void {
       <section
         ref="modalEl"
         class="g3-studio-panel flex w-full flex-col overflow-hidden font-ui sm:max-w-[460px] md:max-w-[840px]"
+        :class="{ 'g3-studio-panel--expanded': sheet.expanded.value }"
+        :style="sheet.panelStyle.value"
         @click.stop
       >
-        <div class="g3-drawer-handle mx-auto mt-2.5 mb-1 shrink-0" aria-hidden="true" />
+        <G3Button
+          variant="quiet"
+          type="button"
+          class="g3-drawer-handle-btn shrink-0"
+          :aria-expanded="sheet.expanded.value"
+          aria-label="Expandir ou fechar painel"
+          @pointerdown="sheet.onPointerDown"
+          @pointermove="sheet.onPointerMove"
+          @pointerup="sheet.onPointerUp"
+          @pointercancel="sheet.onPointerCancel"
+          @keydown.enter.prevent="sheet.toggle()"
+          @keydown.space.prevent="sheet.toggle()"
+        >
+          <span class="g3-drawer-handle" aria-hidden="true" />
+        </G3Button>
         <header class="g3-drawer-header flex shrink-0 items-center justify-between gap-2 px-4 pt-3 pb-3 sm:px-5 sm:pt-4">
           <div class="min-w-0">
             <p class="font-mono text-[10px] uppercase tracking-widest text-accent">

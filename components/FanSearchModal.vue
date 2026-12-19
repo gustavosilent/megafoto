@@ -84,8 +84,10 @@ function clearFilters(): void {
 }
 
 function closeSearch(): void {
+  sheet.reset()
   setSearchOpen(false)
 }
+const sheet = useBottomSheet(closeSearch)
 </script>
 
 <template>
@@ -99,9 +101,25 @@ function closeSearch(): void {
     >
       <section
         class="g3-drawer-panel flex w-full flex-col overflow-hidden font-ui sm:w-[min(420px,92vw)]"
+        :class="{ 'g3-drawer-panel--expanded': sheet.expanded.value }"
+        :style="sheet.panelStyle.value"
         @click.stop
       >
-        <div class="g3-drawer-handle mx-auto mt-2.5 mb-1 shrink-0" aria-hidden="true" />
+        <G3Button
+          variant="quiet"
+          type="button"
+          class="g3-drawer-handle-btn shrink-0"
+          :aria-expanded="sheet.expanded.value"
+          aria-label="Expandir ou fechar painel"
+          @pointerdown="sheet.onPointerDown"
+          @pointermove="sheet.onPointerMove"
+          @pointerup="sheet.onPointerUp"
+          @pointercancel="sheet.onPointerCancel"
+          @keydown.enter.prevent="sheet.toggle()"
+          @keydown.space.prevent="sheet.toggle()"
+        >
+          <span class="g3-drawer-handle" aria-hidden="true" />
+        </G3Button>
         <!-- Header -->
         <header class="g3-drawer-header flex shrink-0 items-center justify-between gap-2 px-4 pt-3 pb-3.5 sm:px-5 sm:pt-4">
           <div class="min-w-0">

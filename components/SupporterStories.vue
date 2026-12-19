@@ -9,6 +9,12 @@ const loading = ref(false)
 const failed = ref(false)
 const stories = ref<{ id: string, name: string, category: string, comment: string }[]>([])
 
+function closeStories() {
+  open.value = false
+  sheet.reset()
+}
+const sheet = useBottomSheet(closeStories)
+
 function storyBadges(id: string) {
   const ids = engagement.value.badges[id]
   return ids ? targets.value.filter(t => ids.includes(t.id)) : []
@@ -32,26 +38,45 @@ async function load() {
   }
 }
 function search() {
-  open.value = false
+  closeStories()
   setSearchOpen(true)
   trackEvent('fan_search_open')
 }
 </script>
 
 <template>
-  <G3Button class="justify-self-start lg:w-full lg:!justify-start" aria-haspopup="dialog" @click="load">
-    <G3Icon name="stories" />Histórias da arquibancada
+  <G3Button class="w-full justify-center whitespace-nowrap sm:!justify-start" aria-haspopup="dialog" @click="load">
+    <G3Icon name="stories" />Histórias<span class="max-sm:sr-only"> da arquibancada</span>
   </G3Button>
   <Teleport to="body">
     <G3Dialog
       v-if="open"
       layout="drawer-left"
       aria-labelledby="stories-title"
-      @cancel.prevent="open = false"
-      @click.self="open = false"
+      @cancel.prevent="closeStories"
+      @click.self="closeStories"
     >
-      <section class="g3-drawer-panel flex w-full flex-col text-sm sm:w-[min(420px,92vw)]" @click.stop>
-        <div class="g3-drawer-handle mx-auto mt-2.5 mb-1 shrink-0" aria-hidden="true" />
+      <section
+        class="g3-drawer-panel flex w-full flex-col text-sm sm:w-[min(420px,92vw)]"
+        :class="{ 'g3-drawer-panel--expanded': sheet.expanded.value }"
+        :style="sheet.panelStyle.value"
+        @click.stop
+      >
+        <G3Button
+          variant="quiet"
+          type="button"
+          class="g3-drawer-handle-btn shrink-0"
+          :aria-expanded="sheet.expanded.value"
+          aria-label="Expandir ou fechar painel"
+          @pointerdown="sheet.onPointerDown"
+          @pointermove="sheet.onPointerMove"
+          @pointerup="sheet.onPointerUp"
+          @pointercancel="sheet.onPointerCancel"
+          @keydown.enter.prevent="sheet.toggle()"
+          @keydown.space.prevent="sheet.toggle()"
+        >
+          <span class="g3-drawer-handle" aria-hidden="true" />
+        </G3Button>
         <header class="g3-drawer-header shrink-0 space-y-2.5 px-4 pt-3 pb-3.5 sm:px-5 sm:pt-4">
           <div>
             <p class="font-mono text-[10px] uppercase tracking-widest text-accent">
@@ -65,7 +90,7 @@ function search() {
             <G3Button class="flex-1" aria-label="Buscar torcedor na foto" @click="search">
               <G3Icon name="search" />Buscar torcedor
             </G3Button>
-            <G3Button variant="quiet" class="g3-close" aria-label="Fechar histórias" @click="open = false">×</G3Button>
+            <G3Button variant="quiet" class="g3-close" aria-label="Fechar histórias" @click="closeStories">×</G3Button>
           </div>
         </header>
 

@@ -92,15 +92,17 @@ async function copyCode() {
   }
 }
 function clearPrivateData() {
+  sheet.reset()
   recovery.value = code.value = error.value = ''
   moving.value = undefined
   collection.value = { signedIn: false, cards: [] }
 }
+const sheet = useBottomSheet(() => panel.value?.close())
 </script>
 
 <template>
-  <div v-if="!pendingPoint && !isPlacementMode" class="pointer-events-none fixed grid gap-1 left-3 top-[calc(102px+env(safe-area-inset-top))] z-[45] max-w-[72vw] sm:top-[calc(64px+env(safe-area-inset-top))] [&_button]:pointer-events-auto [&_section]:pointer-events-auto [&_dialog]:pointer-events-auto">
-    <G3Button class="justify-self-start lg:w-full lg:!justify-start max-[379px]:!px-2 max-[379px]:!text-xs" aria-haspopup="dialog" @click="load('list')"><G3Icon name="passport" />Passaporte</G3Button>
+  <div v-if="!pendingPoint && !isPlacementMode" class="pointer-events-none fixed inset-x-3 top-[calc(100px+env(safe-area-inset-top))] z-[45] grid grid-cols-2 gap-2 sm:inset-x-auto sm:left-4 sm:top-[calc(60px+env(safe-area-inset-top))] sm:w-[244px] sm:grid-cols-1 sm:gap-1.5 [&_button]:pointer-events-auto [&_section]:pointer-events-auto [&_dialog]:pointer-events-auto">
+    <G3Button class="w-full justify-center whitespace-nowrap sm:!justify-start" aria-haspopup="dialog" @click="load('list')"><G3Icon name="passport" />Passaporte</G3Button>
     <SupporterStories />
     <Teleport to="body">
       <dialog
@@ -111,8 +113,27 @@ function clearPrivateData() {
         @keydown.stop
         @click.self="panel?.close()"
       >
-        <section class="g3-drawer-panel flex w-full flex-col text-sm text-[var(--ink)] sm:w-[min(480px,94vw)]" @click.stop>
-          <div class="g3-drawer-handle mx-auto mt-2.5 mb-1 shrink-0" aria-hidden="true" />
+        <section
+          class="g3-drawer-panel flex w-full flex-col text-sm text-[var(--ink)] sm:w-[min(480px,94vw)]"
+          :class="{ 'g3-drawer-panel--expanded': sheet.expanded.value }"
+          :style="sheet.panelStyle.value"
+          @click.stop
+        >
+          <G3Button
+            variant="quiet"
+            type="button"
+            class="g3-drawer-handle-btn shrink-0"
+            :aria-expanded="sheet.expanded.value"
+            aria-label="Expandir ou fechar painel"
+            @pointerdown="sheet.onPointerDown"
+            @pointermove="sheet.onPointerMove"
+            @pointerup="sheet.onPointerUp"
+            @pointercancel="sheet.onPointerCancel"
+            @keydown.enter.prevent="sheet.toggle()"
+            @keydown.space.prevent="sheet.toggle()"
+          >
+            <span class="g3-drawer-handle" aria-hidden="true" />
+          </G3Button>
           <header class="g3-drawer-header flex shrink-0 items-center justify-between gap-3 px-4 pt-3 pb-3.5 sm:px-5 sm:pt-4">
             <div class="min-w-0">
               <p class="font-mono text-[10px] tracking-[.25em] text-accent">GREMIO360</p>

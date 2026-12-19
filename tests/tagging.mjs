@@ -17,6 +17,10 @@ export async function tagging(page, origin, data) {
   assert.equal((await fetch(url, { method: 'DELETE', headers })).status, 200)
 
   await page.getByText('CANCELAR', { exact: true }).click()
+  // Bug 2 regression: tapping free photo outside placement mode must not open the form.
+  await page.mouse.click(700, 420)
+  await page.waitForTimeout(150)
+  assert.equal(await page.locator('form[data-megafoto-overlay]').count(), 0)
   await page.getByText('MARCAR MINHA PRESENÇA').click()
   await page.mouse.click(700, 420)
   const form = page.locator('form[data-megafoto-overlay]')
@@ -94,6 +98,11 @@ export async function tagging(page, origin, data) {
     await heading.evaluate((el, text) => { el.textContent = text }, original)
   }
   await page.setViewportSize(viewport)
+  // Bug 1 regression: once tagged, clicking empty photo must navigate freely without reopening own pin.
+  await page.getByLabel('Fechar marcação').click()
+  await page.mouse.click(500, 420)
+  await page.waitForTimeout(150)
+  assert.equal(await card.count(), 0, 'free click must not reopen own pin')
   assert.equal(attempts, 2)
   assert.equal(await page.evaluate(() => window.metrics.filter(e => e.name === 'tag_submitted').length), 1)
 }

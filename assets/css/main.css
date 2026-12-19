@@ -152,11 +152,36 @@
   to { opacity: 1; transform: translateX(0); }
 }
 
+.g3-drawer-handle-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 36px;
+  padding: 10px 0 6px;
+  touch-action: none;
+  cursor: grab;
+  background: transparent !important;
+  border: 0 !important;
+}
+.g3-drawer-handle-btn:active { cursor: grabbing; }
+.g3-drawer-handle-btn:hover .g3-drawer-handle { background: var(--ink-muted); }
+@media (min-width: 640px) {
+  .g3-drawer-handle-btn { display: none; }
+}
+@media (max-width: 639px) {
+  .g3-drawer-panel--expanded,
+  .g3-studio-panel--expanded {
+    height: min(94dvh, calc(100dvh - 28px - env(safe-area-inset-top))) !important;
+    max-height: min(94dvh, calc(100dvh - 28px - env(safe-area-inset-top))) !important;
+  }
+}
 .g3-drawer-handle {
   width: 36px;
   height: 3px;
   border-radius: var(--radius-full);
   background: var(--line-strong);
+  transition: background-color var(--motion);
 }
 @media (min-width: 640px) {
   .g3-drawer-handle { display: none; }
@@ -296,7 +321,7 @@
   .g3-header > div:first-child > div { flex-shrink: 0; }
   .g3-header img { max-width: 54px; }
   .g3-readout + aside { padding: 0 4px; }
-  .viewer-dock .g3-action { padding-inline: 8px; font-size: 14px; }
+  .viewer-dock .g3-action { padding-inline: 10px; }
 }
 @media (max-height: 520px) and (orientation: landscape) {
   .viewer-dock { flex-direction: row; flex-wrap: wrap; max-width: calc(100vw - 120px); }
@@ -329,7 +354,8 @@
 }
 .g3-photo-card {
   --card-top: calc(52px + env(safe-area-inset-top));
-  --card-space: calc(100dvh - var(--card-top) - 52px - env(safe-area-inset-bottom));
+  --card-bottom: calc(12px + env(safe-area-inset-bottom));
+  --card-space: calc(100dvh - var(--card-top) - var(--card-bottom));
   max-height: var(--card-space);
   overscroll-behavior: contain;
   background: var(--surface);
@@ -338,12 +364,13 @@
   animation: g3-photo-card-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 @keyframes g3-photo-card-in {
-  from { opacity: 0; transform: translateY(14px); }
+  from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
 }
 /* Clamp against the rendered card height, including wrapped content. */
 @media (min-width: 640px) {
   .g3-photo-card {
+    --card-bottom: calc(52px + env(safe-area-inset-bottom));
     top: var(--card-top);
     translate: 0 clamp(0px, var(--anchor-y) - var(--card-top) - 50%, var(--card-space) - 100%);
     animation-name: g3-photo-card-in-desktop;

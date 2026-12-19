@@ -62,7 +62,7 @@ const cardStyle = computed(() => {
   const cardW = Math.min(340, vw - 24)
 
   if (vw < 640) {
-    return { width: `${cardW}px`, left: `${(vw - cardW) / 2}px`, bottom: 'calc(52px + env(safe-area-inset-bottom))' }
+    return { width: `${cardW}px`, left: `${(vw - cardW) / 2}px`, bottom: 'calc(12px + env(safe-area-inset-bottom))' }
   }
 
   let left = props.xPx + 40
