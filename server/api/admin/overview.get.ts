@@ -7,6 +7,7 @@ import { listAllMatchConfigs, listMatchSummaries } from '../../utils/matchStore'
 import { isValidUuid } from '../../utils/moderation'
 import { getSiteConfig } from '../../utils/siteConfigStore'
 import { listSubscribers } from '../../utils/subscriberStore'
+import { listAdminPassports } from '../../utils/passportStore'
 import type { AdminOverviewResponse, FanTag } from '~/types/megafoto'
 
 export default defineEventHandler(async (event): Promise<AdminOverviewResponse> => {
@@ -20,11 +21,12 @@ export default defineEventHandler(async (event): Promise<AdminOverviewResponse> 
     throw createError({ statusCode: 400, statusMessage: 'matchId inválido.' })
   }
 
-  const [{ dictionary, blockedWords }, allMatches, matchSummaries, subscribers] = await Promise.all([
+  const [{ dictionary, blockedWords }, allMatches, matchSummaries, subscribers, passportsList] = await Promise.all([
     getSiteConfig(),
     listAllMatchConfigs({ publishedOnly: false }),
     listMatchSummaries({ publishedOnly: false }),
-    listSubscribers()
+    listSubscribers(),
+    listAdminPassports()
   ])
 
   const db = getDb()
@@ -93,6 +95,7 @@ export default defineEventHandler(async (event): Promise<AdminOverviewResponse> 
       matchSummaries,
       tags: mappedTags,
       subscribers,
+      passports: passportsList,
       stats: {
         globalVisitors: Number(globalStatsRows[0]?.visitors ?? 0),
         globalTags: Number(totalTagRows[0]?.value ?? mappedTags.length),
@@ -121,6 +124,7 @@ export default defineEventHandler(async (event): Promise<AdminOverviewResponse> 
     matchSummaries,
     tags: filteredLocalTags,
     subscribers,
+    passports: passportsList,
     stats: {
       globalVisitors,
       globalTags: allLocalTags.length,

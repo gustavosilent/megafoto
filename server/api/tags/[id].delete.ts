@@ -4,6 +4,7 @@ import { getDb, isDatabaseConfigured } from '../../utils/db'
 import { deleteLocalTag } from '../../utils/localStore'
 import { isValidUuid } from '../../utils/moderation'
 import { getOwnerToken } from '../../utils/ownerAuth'
+import { isTagOwnedByCaller, resolveActivePassport } from '../../utils/passportAuth'
 import type { DeleteTagApiResponse } from '~/types/megafoto'
 
 export default defineEventHandler(async (event): Promise<DeleteTagApiResponse> => {
@@ -13,6 +14,7 @@ export default defineEventHandler(async (event): Promise<DeleteTagApiResponse> =
   }
 
   const callerToken = getOwnerToken(event)
+  const activePassport = await resolveActivePassport(event)
   const db = getDb()
 
   if (db) {
@@ -20,7 +22,7 @@ export default defineEventHandler(async (event): Promise<DeleteTagApiResponse> =
     if (!existing) {
       throw createError({ statusCode: 404, statusMessage: 'Tag not found' })
     }
-    if (!callerToken || !existing.owner_token || existing.owner_token !== callerToken) {
+    if (!isTagOwnedByCaller(existing, callerToken, activePassport)) {
       throw createError({
         statusCode: 403,
         statusMessage: 'Forbidden',
@@ -36,7 +38,13 @@ export default defineEventHandler(async (event): Promise<DeleteTagApiResponse> =
     throw createError({ statusCode: 503, statusMessage: 'Banco de dados indisponível.' })
   }
 
-  const result = deleteLocalTag(id, callerToken, false)
+  const result = deleteLocalTag(
+    id,
+    callerToken,
+    false,
+    activePassport?.id ?? null,
+    activePassport?.keyDigest ?? null
+  )
   if (result.status === 'not_found') {
     throw createError({ statusCode: 404, statusMessage: 'Tag not found' })
   }

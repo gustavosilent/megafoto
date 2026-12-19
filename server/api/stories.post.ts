@@ -1,11 +1,12 @@
-import { and, eq, inArray, ne } from 'drizzle-orm'
+import { and, eq, inArray, ne, or } from 'drizzle-orm'
 import { z } from 'zod'
 import { reactions, tags } from '../database/schema'
 import { getDb } from '../utils/db'
 import { requireAdmin } from '../utils/adminAuth'
 import { getOwnerToken, getOrCreateOwnerToken } from '../utils/ownerAuth'
+import { isTagOwnedByCaller, resolveActivePassport } from '../utils/passportAuth'
 import { getMatchById } from '../utils/matchStore'
-import { localStories } from '../utils/localStore'
+import { localStories, normalizeLocalReactions } from '../utils/localStore'
 import { digest } from '../utils/invitations'
 import { assertRateLimit } from '../utils/rateLimit'
 
@@ -35,41 +36,75 @@ export default defineEventHandler(async event => {
   }
   if (body.action === 'approve' || body.action === 'reject') requireAdmin(event)
   const owner = getOwnerToken(event)
+  const activePassport = await resolveActivePassport(event)
   const personal = body.action === 'offer' || body.action === 'withdraw'
   const forbidden = createError({ statusCode: 403 })
-  if (personal && !owner) throw forbidden
+  if (personal && !owner && !activePassport) throw forbidden
   if (body.action === 'react' || body.action === 'unreact') {
     const remove = body.action === 'unreact'
-    if (remove && !owner) return { saved: false }
-    const actor = digest(body.id.toLowerCase() + getOrCreateOwnerToken(event))
+    if (remove && !owner && !activePassport) return { saved: false }
+    const actor = digest(body.id.toLowerCase() + (owner || getOrCreateOwnerToken(event)))
     if (db) {
       const [row] = await db.select({ match: tags.match_id }).from(tags).where(and(eq(tags.id, body.id), approved))
       if (!row || !(await getMatchById(row.match))?.isPublished) throw conflict
-      const result = remove
-        ? await db.delete(reactions).where(and(eq(reactions.tagId, body.id), eq(reactions.actor, actor))).returning()
-        : await db.insert(reactions).values({ tagId: body.id, actor }).onConflictDoNothing().returning()
+      if (remove) {
+        const matchActor = activePassport
+          ? or(eq(reactions.passportId, activePassport.id), eq(reactions.actor, actor))
+          : eq(reactions.actor, actor)
+        const result = await db.delete(reactions).where(and(eq(reactions.tagId, body.id), matchActor)).returning()
+        return { saved: result.length > 0 }
+      }
+      if (activePassport) {
+        const [already] = await db
+          .select({ tagId: reactions.tagId })
+          .from(reactions)
+          .where(and(eq(reactions.tagId, body.id), or(eq(reactions.passportId, activePassport.id), eq(reactions.actor, actor))))
+          .limit(1)
+        if (already) return { saved: false }
+      }
+      const result = await db
+        .insert(reactions)
+        .values({ tagId: body.id, actor, passportId: activePassport?.id ?? null })
+        .onConflictDoNothing()
+        .returning()
       return { saved: result.length === 1 }
     }
     const store = localStories()
     const tag = store.rows.find(t => t.id === body.id)
     if (!tag || !(await getMatchById(tag.match_id))?.isPublished || !tag.story || tag.story === 'pending' || tag.reported) throw conflict
-    tag.reactions ??= []
-    const index = tag.reactions.indexOf(actor)
+    const list = normalizeLocalReactions(tag.reactions)
+    const isMatch = (r: { actor: string; passportId?: string | null }) =>
+      r.actor === actor || Boolean(activePassport && r.passportId === activePassport.id)
     if (remove) {
-      if (index < 0) return { saved: false }
-      tag.reactions.splice(index, 1)
+      const next = list.filter(r => !isMatch(r))
+      if (next.length === list.length) return { saved: false }
+      tag.reactions = next
     } else {
-      if (index >= 0) return { saved: false }
-      tag.reactions.push(actor)
+      if (list.some(isMatch)) return { saved: false }
+      list.push({ actor, passportId: activePassport?.id ?? null })
+      tag.reactions = list
     }
     store.save()
     return { saved: true }
   }
   const story = body.action === 'approve' ? body.category : body.action === 'offer' ? 'pending' : null
   if (db) {
+    const ownerCond = personal
+      ? (activePassport
+        ? or(
+          eq(tags.passportId, activePassport.id),
+          eq(tags.passport, activePassport.keyDigest),
+          owner ? eq(tags.owner_token, owner) : undefined
+        )
+        : eq(tags.owner_token, owner!))
+      : undefined
+    if (personal) {
+      const [existing] = await db.select().from(tags).where(eq(tags.id, body.id)).limit(1)
+      if (!existing || !isTagOwnedByCaller(existing, owner, activePassport)) throw forbidden
+    }
     const updated = await db.update(tags).set({ story }).where(and(
       eq(tags.id, body.id),
-      personal ? eq(tags.owner_token, owner!) : undefined,
+      ownerCond,
       story ? and(ne(tags.comment, ''), eq(tags.reported, false)) : undefined,
       body.action === 'approve' ? eq(tags.story, 'pending') : undefined
     )).returning({ id: tags.id })
@@ -77,7 +112,7 @@ export default defineEventHandler(async event => {
   } else {
     const store = localStories()
     const row = store.rows.find(t => t.id === body.id)
-    if (!row || (personal && row.owner_token !== owner)) throw forbidden
+    if (!row || (personal && !isTagOwnedByCaller(row, owner, activePassport))) throw forbidden
     if (story && (!row.comment || row.reported)) throw conflict
     if (body.action === 'approve' && row.story !== 'pending') throw conflict
     row.story = story

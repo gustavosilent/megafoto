@@ -36,6 +36,8 @@ export default defineNuxtConfig({
   runtimeConfig: {
     databaseUrl: process.env.DATABASE_URL || '',
     adminPassword: process.env.ADMIN_PASSWORD || process.env.NUXT_ADMIN_PASSWORD || '',
+    resendApiKey: process.env.RESEND_API_KEY || '',
+    resendFromEmail: process.env.RESEND_FROM_EMAIL || '',
     publicLogos: buildTimePublicLogos,
     public: {
       siteUrl: process.env.NUXT_PUBLIC_SITE_URL || '',
@@ -56,6 +58,18 @@ export default defineNuxtConfig({
     '/api/admin/**': {
       headers: {
         'Cache-Control': 'no-store'
+      }
+    },
+    '/api/passport/**': {
+      headers: {
+        'Cache-Control': 'private, no-store',
+        'Referrer-Policy': 'no-referrer'
+      }
+    },
+    '/passaporte': {
+      headers: {
+        'Cache-Control': 'private, no-store',
+        'Referrer-Policy': 'no-referrer'
       }
     }
   },

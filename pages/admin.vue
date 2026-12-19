@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { DEFAULT_MATCH_SECTORS, DEFAULT_PLATFORM_DICTIONARY, normalizeSlug } from '~/shared/defaults'
 import type {
+  AdminPassportEntry,
   Challenge,
   AdminOverviewResponse,
   FanTag,
@@ -13,7 +14,7 @@ import type {
   SubscriberEntry
 } from '~/types/megafoto'
 
-type AdminTab = 'tags' | 'matches' | 'subscribers' | 'dictionary' | 'words'
+type AdminTab = 'tags' | 'matches' | 'subscribers' | 'passports' | 'dictionary' | 'words'
 
 const authenticated = ref(false)
 const checkingSession = ref(true)
@@ -46,6 +47,10 @@ const subscribersList = ref<SubscriberEntry[]>([])
 const subscriberSearch = ref('')
 const subscriberChannelFilter = ref<'all' | 'email' | 'whatsapp'>('all')
 const deletingSubscriber = ref<string | null>(null)
+const passportsList = ref<AdminPassportEntry[]>([])
+const passportSearch = ref('')
+const passportStatusFilter = ref<'all' | 'active' | 'deactivated'>('all')
+const updatingPassportId = ref<string | null>(null)
 const globalStats = ref({ globalVisitors: 0, globalTags: 0, totalMatches: 0 })
 const blockedWords = ref<string[]>([])
 const newWordInput = ref('')
@@ -183,11 +188,48 @@ async function loadOverview(): Promise<void> {
     matchesList.value = res.matches
     matchSummaries.value = res.matchSummaries
     subscribersList.value = Array.isArray(res.subscribers) ? res.subscribers : []
+    passportsList.value = Array.isArray(res.passports) ? res.passports : []
     globalStats.value = res.stats
     blockedWords.value = [...res.blockedWords]
     applyDictionaryToForm(res.dictionary)
   } finally {
     isLoadingOverview.value = false
+  }
+}
+
+const filteredPassports = computed(() => {
+  const q = passportSearch.value.trim().toLowerCase()
+  return passportsList.value.filter((p) => {
+    if (passportStatusFilter.value !== 'all' && p.status !== passportStatusFilter.value) return false
+    if (!q) return true
+    return (
+      p.shortId.toLowerCase().includes(q) ||
+      p.displayName.toLowerCase().includes(q) ||
+      (p.recoveryEmail ?? '').toLowerCase().includes(q)
+    )
+  })
+})
+
+const deactivatedPassportsCount = computed(() =>
+  passportsList.value.filter(p => p.status === 'deactivated').length
+)
+
+async function setPassportStatus(id: string, status: 'active' | 'deactivated'): Promise<void> {
+  if (updatingPassportId.value) return
+  updatingPassportId.value = id
+  try {
+    const res = await $fetch<{ passport: AdminPassportEntry }>(`/api/admin/passports/${id}`, {
+      method: 'PATCH',
+      body: { status }
+    })
+    const idx = passportsList.value.findIndex(p => p.id === id)
+    if (idx >= 0) passportsList.value[idx] = res.passport
+    notify(status === 'active' ? 'Passaporte reativado.' : 'Passaporte desativado.')
+  } catch (e) {
+    const err = e as { data?: { message?: string } }
+    notify(err.data?.message || 'Erro ao atualizar status do Passaporte.')
+  } finally {
+    updatingPassportId.value = null
   }
 }
 
@@ -797,6 +839,18 @@ onMounted(async () => {
             @click="activeTab = 'subscribers'"
           >
             INSCRITOS ({{ subscribersList.length }})
+          </G3Button>
+          <G3Button variant="quiet"
+            type="button"
+            class="rounded-sm px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors"
+            :class="
+              activeTab === 'passports'
+                ? 'bg-gremio font-semibold text-black'
+                : 'border border-white/15 bg-white/5 text-white/75 hover:text-white'
+            "
+            @click="activeTab = 'passports'"
+          >
+            PASSAPORTES ({{ passportsList.length }})
           </G3Button>
           <G3Button variant="quiet"
             type="button"
@@ -1575,6 +1629,138 @@ onMounted(async () => {
                       @click="deleteSubscriber(sub.contact)"
                     >
                       {{ deletingSubscriber === sub.contact ? '...' : 'REMOVER' }}
+                    </G3Button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Aba Passaportes Tricolor (ativos e desativados) -->
+        <section v-else-if="activeTab === 'passports'" class="space-y-4">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="flex flex-1 flex-col gap-2 sm:flex-row sm:items-center">
+              <input
+                v-model="passportSearch"
+                type="search"
+                placeholder="Buscar por nome, e-mail ou ID..."
+                class="w-full rounded-sm border border-white/15 bg-black/50 px-4 py-2.5 text-sm text-white placeholder-white/35 focus:border-gremio focus:outline-none sm:max-w-md"
+              />
+              <div class="flex gap-1.5">
+                <G3Button
+                  variant="quiet"
+                  type="button"
+                  class="rounded-sm px-3 py-2 font-mono text-[11px] uppercase tracking-wider"
+                  :class="passportStatusFilter === 'all' ? 'bg-gremio font-semibold text-black' : 'border border-white/15 bg-white/5 text-white/75'"
+                  @click="passportStatusFilter = 'all'"
+                >
+                  TODOS ({{ passportsList.length }})
+                </G3Button>
+                <G3Button
+                  variant="quiet"
+                  type="button"
+                  class="rounded-sm px-3 py-2 font-mono text-[11px] uppercase tracking-wider"
+                  :class="passportStatusFilter === 'active' ? 'bg-gremio font-semibold text-black' : 'border border-white/15 bg-white/5 text-white/75'"
+                  @click="passportStatusFilter = 'active'"
+                >
+                  ATIVOS
+                </G3Button>
+                <G3Button
+                  variant="quiet"
+                  type="button"
+                  class="rounded-sm px-3 py-2 font-mono text-[11px] uppercase tracking-wider"
+                  :class="passportStatusFilter === 'deactivated' ? 'bg-amber-400 font-semibold text-black' : 'border border-white/15 bg-white/5 text-amber-200'"
+                  @click="passportStatusFilter = 'deactivated'"
+                >
+                  DESATIVADOS ({{ deactivatedPassportsCount }})
+                </G3Button>
+              </div>
+            </div>
+            <G3Button
+              variant="quiet"
+              type="button"
+              class="rounded-sm border border-white/15 bg-white/5 px-3.5 py-2 font-mono text-[11px] uppercase tracking-wider text-white/80 hover:border-gremio hover:text-white"
+              @click="loadOverview"
+            >
+              ATUALIZAR LISTA
+            </G3Button>
+          </div>
+
+          <div
+            v-if="!filteredPassports.length"
+            class="rounded-sm border border-white/10 bg-white/[0.03] px-5 py-10 text-center font-mono text-xs uppercase text-white/45"
+          >
+            Nenhum passaporte encontrado para este filtro.
+          </div>
+
+          <div v-else class="overflow-x-auto rounded-sm border border-white/10 bg-white/[0.03]">
+            <table class="w-full min-w-[720px] border-collapse text-left text-sm">
+              <thead>
+                <tr class="border-b border-white/10 font-mono text-[10px] uppercase tracking-wider text-white/50">
+                  <th class="px-4 py-3">ID / Nome</th>
+                  <th class="px-4 py-3">E-mail</th>
+                  <th class="px-4 py-3">Status</th>
+                  <th class="px-4 py-3">Jogos · Badges · Likes</th>
+                  <th class="px-4 py-3">Desativado em</th>
+                  <th class="px-4 py-3 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-white/10 bg-black/30">
+                <tr
+                  v-for="p in filteredPassports"
+                  :key="p.id"
+                  class="transition-colors hover:bg-white/[0.03]"
+                >
+                  <td class="px-4 py-3">
+                    <p class="font-mono text-[10px] uppercase text-white/50">{{ p.shortId }}</p>
+                    <p class="font-condensed text-base font-bold uppercase text-white">
+                      {{ p.displayName || 'SEM NOME' }}
+                    </p>
+                  </td>
+                  <td class="px-4 py-3 font-mono text-xs text-white/80">
+                    <span v-if="p.recoveryEmail">
+                      {{ p.recoveryEmail }}
+                      <span v-if="p.emailVerified" class="ml-1 text-emerald-300">✓</span>
+                    </span>
+                    <span v-else class="text-white/35">—</span>
+                  </td>
+                  <td class="px-4 py-3">
+                    <span
+                      class="rounded-full border px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider"
+                      :class="
+                        p.status === 'active'
+                          ? 'border-gremio/40 bg-gremio/15 text-accent'
+                          : 'border-red-400/40 bg-red-500/15 text-red-300'
+                      "
+                    >
+                      {{ p.status === 'active' ? 'ATIVO' : 'DESATIVADO' }}
+                    </span>
+                  </td>
+                  <td class="px-4 py-3 font-mono text-xs tabular-nums text-white/75">
+                    {{ p.matchesCount }} jogos · {{ p.badgesCount }} badges · {{ p.likesReceived }} likes
+                  </td>
+                  <td class="px-4 py-3 font-mono text-xs tabular-nums text-white/55">
+                    {{ p.deactivatedAt ? formatSubscriberDate(p.deactivatedAt) : '—' }}
+                  </td>
+                  <td class="px-4 py-3 text-right">
+                    <G3Button
+                      v-if="p.status === 'deactivated'"
+                      variant="primary"
+                      type="button"
+                      :disabled="updatingPassportId === p.id"
+                      @click="setPassportStatus(p.id, 'active')"
+                    >
+                      {{ updatingPassportId === p.id ? '...' : 'REATIVAR CONTA' }}
+                    </G3Button>
+                    <G3Button
+                      v-else
+                      variant="danger"
+                      type="button"
+                      :disabled="updatingPassportId === p.id"
+                      @click="setPassportStatus(p.id, 'deactivated')"
+                    >
+                      {{ updatingPassportId === p.id ? '...' : 'DESATIVAR' }}
                     </G3Button>
                   </td>
                 </tr>

@@ -18,7 +18,7 @@ type PosterFormat = 'feed' | 'story' | 'square' | 'preview'
 const modalEl = ref<HTMLElement | null>(null)
 const activeFormat = ref<PosterFormat>('feed')
 const clean = ref(false)
-const personalize = ref(false)
+const personalize = ref(true)
 const activePreviewUrl = ref('')
 const activeBlob = ref<Blob | null>(null)
 const formatLabel = computed(() => {
@@ -289,6 +289,100 @@ function drawTargetRing(ctx: CanvasRenderingContext2D, cx: number, cy: number, r
   ctx.restore()
 }
 
+function drawPosterSplashTitle(
+  ctx: CanvasRenderingContext2D,
+  canvasWidth: number,
+  centerY: number,
+  rawTitle: string,
+  opts?: { maxFontSize?: number; minFontSize?: number; padX?: number; showAccents?: boolean }
+): void {
+  const title = rawTitle.trim().toUpperCase()
+  if (!title) return
+
+  const maxFontSize = opts?.maxFontSize ?? 56
+  const minFontSize = opts?.minFontSize ?? 24
+  const padX = opts?.padX ?? 68
+  const showAccents = opts?.showAccents !== false
+  const accentReserve = showAccents ? 96 : 0
+  const maxTextW = Math.max(120, canvasWidth - padX * 2 - accentReserve * 2)
+
+  ctx.save()
+  let fontSize = maxFontSize
+  ctx.font = `italic 800 ${fontSize}px "Barlow Condensed", "Archivo", sans-serif`
+  while (fontSize > minFontSize && ctx.measureText(title).width > maxTextW) {
+    fontSize -= 2
+    ctx.font = `italic 800 ${fontSize}px "Barlow Condensed", "Archivo", sans-serif`
+  }
+
+  const textW = Math.min(ctx.measureText(title).width, canvasWidth - padX * 2)
+  const centerX = canvasWidth / 2
+
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.85)'
+  ctx.shadowBlur = 20
+  ctx.shadowOffsetY = 5
+  ctx.fillStyle = '#F8F9FA'
+  ctx.fillText(title, centerX, centerY, canvasWidth - padX * 2)
+
+  if (showAccents && textW + 140 <= canvasWidth - padX * 2) {
+    ctx.shadowColor = 'transparent'
+    ctx.shadowBlur = 0
+    ctx.shadowOffsetY = 0
+    const lineH = 4
+    const slant = 7
+    const celesteLen = 46
+    const whiteLen = 16
+    const innerGap = 20
+    const pairGap = 8
+    const yTop = centerY - lineH / 2
+
+    // Left accent bars (white + celeste, slanted toward center)
+    const leftEdge = centerX - textW / 2 - innerGap
+    ctx.fillStyle = '#009FE3'
+    ctx.beginPath()
+    ctx.moveTo(leftEdge - celesteLen + slant, yTop)
+    ctx.lineTo(leftEdge + slant, yTop)
+    ctx.lineTo(leftEdge, yTop + lineH)
+    ctx.lineTo(leftEdge - celesteLen, yTop + lineH)
+    ctx.closePath()
+    ctx.fill()
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.82)'
+    const lWhiteRight = leftEdge - celesteLen - pairGap
+    ctx.beginPath()
+    ctx.moveTo(lWhiteRight - whiteLen + slant, yTop)
+    ctx.lineTo(lWhiteRight + slant, yTop)
+    ctx.lineTo(lWhiteRight, yTop + lineH)
+    ctx.lineTo(lWhiteRight - whiteLen, yTop + lineH)
+    ctx.closePath()
+    ctx.fill()
+
+    // Right accent bars (celeste + white, slanted away from center)
+    const rightEdge = centerX + textW / 2 + innerGap
+    ctx.fillStyle = '#009FE3'
+    ctx.beginPath()
+    ctx.moveTo(rightEdge + slant, yTop)
+    ctx.lineTo(rightEdge + celesteLen + slant, yTop)
+    ctx.lineTo(rightEdge + celesteLen, yTop + lineH)
+    ctx.lineTo(rightEdge, yTop + lineH)
+    ctx.closePath()
+    ctx.fill()
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.82)'
+    const rWhiteLeft = rightEdge + celesteLen + pairGap
+    ctx.beginPath()
+    ctx.moveTo(rWhiteLeft + slant, yTop)
+    ctx.lineTo(rWhiteLeft + whiteLen + slant, yTop)
+    ctx.lineTo(rWhiteLeft + whiteLen, yTop + lineH)
+    ctx.lineTo(rWhiteLeft, yTop + lineH)
+    ctx.closePath()
+    ctx.fill()
+  }
+
+  ctx.restore()
+}
+
 function drawBroadcastScoreboard(
   ctx: CanvasRenderingContext2D,
   canvasWidth: number,
@@ -426,6 +520,7 @@ async function renderPoster(
     const centerXNorm = Math.min(1, Math.max(0, tag.x))
     const centerYNorm = Math.min(1, Math.max(0, tag.y / imageAspect))
 
+    const titleText = (texts.splashTitle || texts.siteTitle || texts.posterBrand || '').trim()
     const date = match?.matchDate ? new Date(match.matchDate).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : ''
     if (match && (clean.value || format === 'square' || format === 'preview')) {
       const border = clean.value ? 0 : 92
@@ -433,9 +528,21 @@ async function renderPoster(
         0, border, width, height - border * 2)
       if (!photo.rendered) return null
       if (border) {
+        drawPosterSplashTitle(ctx, width, 32, titleText, {
+          maxFontSize: 36,
+          minFontSize: 20,
+          padX: 36,
+          showAccents: true
+        })
+        ctx.save()
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
         ctx.fillStyle = '#009FE3'
-        ctx.font = '800 44px Archivo, sans-serif'
-        ctx.fillText(match.title, 36, 61, width - 72)
+        ctx.font = '700 22px "Archivo", sans-serif'
+        const scoreLine = [texts.homeTeam, texts.homeScore, '×', texts.awayScore, texts.awayTeam].filter(Boolean).join(' ')
+        ctx.fillText(scoreLine || match.title, width / 2, 66, width - 72)
+        ctx.restore()
+
         ctx.fillStyle = '#fff'
         ctx.font = '700 32px Archivo, sans-serif'
         ctx.fillText([texts.posterBrand, date, tag.name].filter(Boolean).join(' · '), 36, height - 33, width - 165)
@@ -501,11 +608,12 @@ async function renderPoster(
       }
     }
 
-    const topGrad = ctx.createLinearGradient(0, 0, 0, 290 + topShift)
-    topGrad.addColorStop(0, 'rgba(5, 5, 5, 0.88)')
+    const topGrad = ctx.createLinearGradient(0, 0, 0, 350 + topShift)
+    topGrad.addColorStop(0, 'rgba(5, 5, 5, 0.9)')
+    topGrad.addColorStop(0.7, 'rgba(5, 5, 5, 0.48)')
     topGrad.addColorStop(1, 'rgba(5, 5, 5, 0)')
     ctx.fillStyle = topGrad
-    ctx.fillRect(0, 0, width, 290 + topShift)
+    ctx.fillRect(0, 0, width, 350 + topShift)
 
     const bottomStart = height - 730
     const bottomGrad = ctx.createLinearGradient(0, bottomStart, 0, height)
@@ -516,12 +624,13 @@ async function renderPoster(
     ctx.fillStyle = bottomGrad
     ctx.fillRect(0, bottomStart, width, height - bottomStart)
 
-    drawBroadcastScoreboard(ctx, width, 58 + topShift)
+    drawPosterSplashTitle(ctx, width, 54 + topShift, titleText)
+    drawBroadcastScoreboard(ctx, width, 102 + topShift)
 
     if (match) {
       const pipSize = 328
       const pipX = width - 64 - pipSize
-      const pipY = 216 + topShift
+      const pipY = 232 + topShift
 
       const markerInsidePip =
         bgMarker.markerX >= pipX - 24 &&
@@ -529,7 +638,7 @@ async function renderPoster(
         bgMarker.markerY >= pipY - 24 &&
         bgMarker.markerY <= pipY + pipSize + 24
 
-      if (!markerInsidePip && bgMarker.markerY > 175 + topShift && bgMarker.markerY < height - 590) {
+      if (!markerInsidePip && bgMarker.markerY > 210 + topShift && bgMarker.markerY < height - 590) {
         ctx.save()
         ctx.strokeStyle = 'rgba(0, 159, 227, 0.65)'
         ctx.lineWidth = 2
@@ -1127,8 +1236,8 @@ const sheet = useBottomSheet(closePoster)
                 v-for="fmt in [
                   { id: 'story', label: 'STORIES (9:16)' },
                   { id: 'feed', label: 'FEED (4:5)' },
-                  { id: 'square', label: 'Quadrado' },
-                  { id: 'preview', label: 'Prévia' }
+                  { id: 'square', label: 'QUADRADO' },
+                  { id: 'preview', label: 'POSTER' }
                 ] as const"
                 :key="fmt.id"
                 variant="quiet"

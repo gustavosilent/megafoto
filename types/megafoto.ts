@@ -229,6 +229,7 @@ export interface VisitStatsApiResponse {
 export interface CreateTagApiResponse {
   tag: FanTag
   source: 'database' | 'local'
+  passportLinked?: boolean
 }
 
 export interface UpdateTagApiResponse {
@@ -250,6 +251,112 @@ export interface SubscriberEntry {
   createdAt: string
 }
 
+export type PassportStatus = 'active' | 'deactivated'
+
+export interface PassportProfile {
+  id: string
+  displayName: string
+  autoFillName: boolean
+  recoveryEmail: string | null
+  emailVerified: boolean
+  pendingEmail: string | null
+  status: PassportStatus
+  createdAt: string
+  hasDownloadableKey: boolean
+}
+
+export interface PassportStats {
+  totalMatches: number
+  totalBadges: number
+  totalLikesReceived: number
+  totalLikesGiven: number
+}
+
+export interface PassportMergeSummary {
+  tags: number
+  badges: number
+  likes: number
+}
+
+export interface PassportMergeConflict {
+  matchId: string
+  matchTitle: string
+  matchSlug: string
+  existingTag: {
+    id: string
+    name: string
+    sector: string
+    comment: string
+    createdAt: string
+  }
+  pendingTag: {
+    id: string
+    name: string
+    sector: string
+    comment: string
+    createdAt: string
+  }
+}
+
+export interface PassportStampBadge {
+  id: string
+  title: string
+}
+
+export interface PassportStampDetail {
+  id: string
+  matchId: string
+  title: string
+  slug: string
+  date: string | null
+  home?: string
+  away?: string
+  homeScore?: string
+  awayScore?: string
+  venue?: string
+  name: string
+  sector: string
+  comment: string
+  story: string | null
+  likesCount: number
+  badges: PassportStampBadge[]
+}
+
+export interface PassportEarnedBadge {
+  matchId: string
+  matchTitle: string
+  matchSlug: string
+  matchDate: string | null
+  challengeId: string
+  title: string
+}
+
+export interface PassportSessionSummary {
+  signedIn: boolean
+  displayName: string
+  autoFillName: boolean
+  hasRecoveryEmail: boolean
+  totalStamps: number
+  totalBadges: number
+  totalLikesReceived: number
+  unlinkedDeviceCount: number
+}
+
+export interface AdminPassportEntry {
+  id: string
+  shortId: string
+  displayName: string
+  recoveryEmail: string | null
+  emailVerified: boolean
+  status: PassportStatus
+  matchesCount: number
+  badgesCount: number
+  likesReceived: number
+  createdAt: string
+  lastSeenAt: string
+  deactivatedAt: string | null
+}
+
 export interface AdminOverviewResponse {
   dictionary: PlatformDictionary
   blockedWords: string[]
@@ -257,6 +364,7 @@ export interface AdminOverviewResponse {
   matchSummaries: MatchSummary[]
   tags: FanTag[]
   subscribers: SubscriberEntry[]
+  passports: AdminPassportEntry[]
   stats: {
     globalVisitors: number
     globalTags: number

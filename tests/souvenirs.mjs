@@ -33,7 +33,40 @@ export async function souvenirs(page) {
     }), [w,h])
   }
   await modal.getByLabel('Foto sem moldura').uncheck()
-  await modal.locator('img[alt^="Poster"]').waitFor()
+  const brandedImg = modal.locator('img[alt^="Poster"]')
+  await brandedImg.waitFor()
+  // Verify the centered splash title is rendered directly above the scoreboard on the 1080x1920 Story poster
+  const titlePixels = await brandedImg.evaluate(async el => {
+    await el.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = el.naturalWidth
+    canvas.height = el.naturalHeight
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(el, 0, 0)
+    const xStart = Math.floor(canvas.width / 2 - 220)
+    const yStart = 200
+    const imgData = ctx.getImageData(xStart, yStart, 440, 52).data
+    let bright = 0
+    for (let i = 0; i < imgData.length; i += 4) {
+      const lum = (imgData[i] + imgData[i + 1] + imgData[i + 2]) / 3
+      if (lum > 200) bright++
+    }
+    return { width: canvas.width, height: canvas.height, bright }
+  })
+  assert.deepEqual([titlePixels.width, titlePixels.height], [1080, 1920])
+  assert.ok(titlePixels.bright > 200, 'centered splash title should render bright pixels above scoreboard, got ' + titlePixels.bright)
+  if (process.env.QA_POSTER) {
+    const { writeFileSync } = await import('node:fs')
+    const dataUrl = await brandedImg.evaluate(async el => {
+      await el.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = el.naturalWidth
+      canvas.height = el.naturalHeight
+      canvas.getContext('2d').drawImage(el, 0, 0)
+      return canvas.toDataURL('image/png')
+    })
+    writeFileSync(process.env.QA_POSTER, Buffer.from(dataUrl.split(',')[1], 'base64'))
+  }
   if (process.env.CHECK_QR) {
     await page.addScriptTag({ path: createRequire(import.meta.url).resolve('jsqr') })
     const decoded = await modal.locator('img[alt^="Poster"]').evaluate(async el => {

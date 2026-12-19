@@ -9,6 +9,7 @@ import {
   uniqueIndex,
   uuid
 } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
 
 export const matches = pgTable(
   'matches',
@@ -55,6 +56,57 @@ export const matches = pgTable(
   ]
 )
 
+export const passports = pgTable(
+  'passports',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    keyDigest: text('key_digest').notNull(),
+    displayName: text('display_name').notNull().default(''),
+    autoFillName: boolean('auto_fill_name').notNull().default(true),
+    recoveryEmail: text('recovery_email'),
+    emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
+    status: text('status').notNull().default('active'),
+    deactivatedAt: timestamp('deactivated_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  (table) => [
+    uniqueIndex('passports_key_digest_idx').on(table.keyDigest),
+    uniqueIndex('passports_active_email_idx')
+      .on(table.recoveryEmail)
+      .where(sql`${table.recoveryEmail} IS NOT NULL AND ${table.status} = 'active'`)
+  ]
+)
+
+export const passportSessions = pgTable(
+  'passport_sessions',
+  {
+    tokenDigest: text('token_digest').primaryKey(),
+    passportId: uuid('passport_id')
+      .notNull()
+      .references(() => passports.id, { onDelete: 'cascade' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  (table) => [index('passport_sessions_passport_idx').on(table.passportId)]
+)
+
+export const passportMagicLinks = pgTable(
+  'passport_magic_links',
+  {
+    tokenDigest: text('token_digest').primaryKey(),
+    passportId: uuid('passport_id')
+      .notNull()
+      .references(() => passports.id, { onDelete: 'cascade' }),
+    purpose: text('purpose').notNull(),
+    targetEmail: text('target_email').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  (table) => [index('passport_magic_links_passport_idx').on(table.passportId)]
+)
+
 export const tags = pgTable(
   'tags',
   {
@@ -70,6 +122,7 @@ export const tags = pgTable(
     owner_token: text('owner_token'),
     story: text('story'),
     passport: text('passport_digest'),
+    passportId: uuid('passport_id').references(() => passports.id, { onDelete: 'set null' }),
     reported: boolean('reported').notNull().default(false),
     created_at: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
@@ -78,7 +131,11 @@ export const tags = pgTable(
     index('tags_match_xy_idx').on(table.match_id, table.x, table.y),
     uniqueIndex('tags_one_owner_idx').on(table.match_id, table.owner_token),
     index('tags_match_owner_idx').on(table.match_id, table.owner_token),
-    index('tags_created_at_idx').on(table.created_at)
+    index('tags_created_at_idx').on(table.created_at),
+    index('tags_passport_id_idx').on(table.passportId),
+    uniqueIndex('tags_one_passport_idx')
+      .on(table.match_id, table.passportId)
+      .where(sql`${table.passportId} IS NOT NULL`)
   ]
 )
 
@@ -113,12 +170,24 @@ export const invitations = pgTable('invitations', {
 
 export const reactions = pgTable('story_reactions', {
   tagId: uuid('tag_id').notNull().references(() => tags.id, { onDelete: 'cascade' }),
-  actor: text('actor').notNull()
-}, table => [uniqueIndex('story_actor_idx').on(table.tagId, table.actor)])
+  actor: text('actor').notNull(),
+  passportId: uuid('passport_id').references(() => passports.id, { onDelete: 'set null' })
+}, table => [
+  uniqueIndex('story_actor_idx').on(table.tagId, table.actor),
+  uniqueIndex('story_passport_idx')
+    .on(table.tagId, table.passportId)
+    .where(sql`${table.passportId} IS NOT NULL`)
+])
 
 export const challengeBadges = pgTable('challenge_badges', {
   matchId: uuid('match_id').notNull().references(() => matches.id, { onDelete: 'cascade' }),
   revision: text('revision').notNull(),
   challengeId: text('challenge_id').notNull(),
-  owner: text('owner_digest').notNull()
-}, table => [uniqueIndex('challenge_badge_idx').on(table.matchId, table.revision, table.owner, table.challengeId)])
+  owner: text('owner_digest').notNull(),
+  passportId: uuid('passport_id').references(() => passports.id, { onDelete: 'set null' })
+}, table => [
+  uniqueIndex('challenge_badge_idx').on(table.matchId, table.revision, table.owner, table.challengeId),
+  uniqueIndex('challenge_badge_passport_idx')
+    .on(table.matchId, table.revision, table.passportId, table.challengeId)
+    .where(sql`${table.passportId} IS NOT NULL`)
+])

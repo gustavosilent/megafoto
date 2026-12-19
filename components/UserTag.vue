@@ -39,6 +39,7 @@ const {
 const { trackEvent } = useAnalytics()
 const runtimeConfig = useRuntimeConfig()
 const invitation = useInvitation()
+const passport = usePassport()
 const { data: engagement, refresh: refreshEngagement } = useEngagement()
 const { targets } = useHunt()
 const hearts = computed(() => engagement.value.hearts[props.tag.id]?.count || 0)
@@ -551,7 +552,7 @@ function requestPoster(): void {
               @focus="($event.target as HTMLInputElement).select()"
             />
 
-            <G3Button
+            <!-- <G3Button
               variant="quiet"
               type="button"
               class="flex min-h-11 w-full items-center justify-between gap-2 rounded-sm px-2.5 font-mono text-[11px] uppercase tracking-wider text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-raised)] hover:text-[var(--ink)]"
@@ -562,8 +563,36 @@ function requestPoster(): void {
                 <span>Encontrar um amigo</span>
               </span>
               <span aria-hidden="true" class="text-[var(--ink-dim)]">›</span>
-            </G3Button>
+            </G3Button>-->
           </div>
+
+          <!-- Passaporte Tricolor: incentivo não-bloqueante ou confirmação automática -->
+          <section
+            v-if="isOwner && !passport.summary.value.signedIn"
+            class="g3-card-section mt-3 space-y-2 border-[var(--celeste)]/45 bg-[var(--celeste)]/10 p-3"
+          >
+            <p class="font-mono text-[10px] uppercase tracking-wider text-accent">
+              Passaporte não ativo
+            </p>
+            <p class="text-xs leading-relaxed text-[var(--ink-muted)]">
+              Esta marcação está salva só neste navegador. Ativa ou entra no teu Passaporte para guardar este jogo, acumular badges e likes e editar de qualquer aparelho.
+            </p>
+            <G3Button
+              type="button"
+              variant="secondary"
+              class="g3-small-action w-full"
+              @click.stop="passport.requestOpenPassport()"
+            >
+              Entrar ou criar Passaporte
+            </G3Button>
+          </section>
+          <p
+            v-else-if="isOwner && passport.summary.value.signedIn && isJustCreated"
+            role="status"
+            class="mt-3 font-mono text-[10px] uppercase tracking-wider text-accent"
+          >
+            Carimbo salvo automaticamente no teu Passaporte ✓
+          </p>
 
           <!-- Zona 3: Autorização Editorial (Histórias da Arquibancada) -->
           <section v-if="isOwner && tag.comment.trim()" class="g3-card-section mt-3 space-y-2 p-3">

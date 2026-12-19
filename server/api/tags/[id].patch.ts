@@ -4,6 +4,7 @@ import { getDb, isDatabaseConfigured } from '../../utils/db'
 import { updateLocalTag } from '../../utils/localStore'
 import { isValidUuid, sanitizePlainText } from '../../utils/moderation'
 import { getOwnerToken } from '../../utils/ownerAuth'
+import { isTagOwnedByCaller, resolveActivePassport } from '../../utils/passportAuth'
 import { findBlockedWord } from '../../utils/siteConfigStore'
 import { updateTagBodySchema } from '../../utils/validators'
 import type { FanTag, UpdateTagApiResponse } from '~/types/megafoto'
@@ -41,6 +42,7 @@ export default defineEventHandler(async (event): Promise<UpdateTagApiResponse> =
   }
 
   const callerToken = getOwnerToken(event)
+  const activePassport = await resolveActivePassport(event)
   const db = getDb()
 
   if (db) {
@@ -48,7 +50,7 @@ export default defineEventHandler(async (event): Promise<UpdateTagApiResponse> =
     if (!existing) {
       throw createError({ statusCode: 404, statusMessage: 'Tag not found' })
     }
-    if (!callerToken || !existing.owner_token || existing.owner_token !== callerToken) {
+    if (!isTagOwnedByCaller(existing, callerToken, activePassport)) {
       throw createError({
         statusCode: 403,
         statusMessage: 'Apenas o autor pode editar esta marcação.'
@@ -91,7 +93,9 @@ export default defineEventHandler(async (event): Promise<UpdateTagApiResponse> =
     id,
     { name: cleanName, sector: cleanSector, comment: cleanComment },
     callerToken,
-    false
+    false,
+    activePassport?.id ?? null,
+    activePassport?.keyDigest ?? null
   )
 
   if (result.status !== 'ok') {
