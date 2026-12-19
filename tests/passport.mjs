@@ -173,6 +173,32 @@ export async function passport(origin, data, match, tag, cwd) {
   assert.ok(resolved.cards.some(c => c.id === conflictTagId))
   assert.ok(!resolved.cards.some(c => c.id === firstTagId))
 
+  // 2b. Verify legacy/unlinked challenge badge earned by the tag's owner_token is automatically backfilled into the passport
+  const challenge = latest.sectors.flatMap(s => [...(s.challenges || []), ...(s.challenge ? [s.challenge] : [])])[0]
+  if (challenge) {
+    const hitRes = await fetch(origin + '/api/challenge', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-megafoto-owner': deviceB, 'x-forwarded-for': ipB },
+      body: JSON.stringify({
+        matchId: latest.id,
+        challengeId: challenge.id,
+        revision: challenge.revision,
+        x: (challenge.left + challenge.right) / 2,
+        y: (challenge.top + challenge.bottom) / 2
+      })
+    })
+    assert.equal(hitRes.status, 200)
+    assert.equal((await hitRes.json()).hit, true)
+    // Open account from a completely different browser ownerToken carrying only the passport session cookie
+    const acctRes = await fetch(origin + '/api/passport/account', {
+      headers: { cookie: sessionCookie, 'x-megafoto-owner': crypto.randomUUID(), 'x-forwarded-for': '198.51.100.30' }
+    })
+    assert.equal(acctRes.status, 200)
+    const acct = await acctRes.json()
+    assert.ok(acct.stats.totalBadges >= 1, 'unlinked challenge badge must backfill into passport automatically')
+    assert.ok(acct.badges.some(b => b.challengeId === challenge.id && b.matchId === latest.id))
+  }
+
   // 3. Magic Link email verification & login via local dev outbox
   const email = 'passaporte-test@gremio.test'
   const emailRes = await fetch(origin + '/api/passport/email', {

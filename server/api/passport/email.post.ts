@@ -1,7 +1,11 @@
 import { z } from 'zod'
 import { sendPassportMagicLinkEmail } from '../../utils/mailer'
 import { requireActivePassport } from '../../utils/passportAuth'
-import { createPassportMagicLink, isEmailTakenByOtherActivePassport } from '../../utils/passportStore'
+import {
+  createPassportMagicLink,
+  invalidatePassportMagicLink,
+  isEmailTakenByOtherActivePassport
+} from '../../utils/passportStore'
 import { assertRateLimit } from '../../utils/rateLimit'
 
 const schema = z.object({
@@ -36,12 +40,18 @@ export default defineEventHandler(async (event) => {
     targetEmail: normalized
   })
   const magicUrl = `${resolveOrigin(event)}/passaporte?magic=${token}`
-  const sent = await sendPassportMagicLinkEmail({
-    to: normalized,
-    url: magicUrl,
-    purpose: 'verify_email',
-    displayName: activePassport.displayName
-  })
+  let sent: { delivered: 'resend' | 'local' }
+  try {
+    sent = await sendPassportMagicLinkEmail({
+      to: normalized,
+      url: magicUrl,
+      purpose: 'verify_email',
+      displayName: activePassport.displayName
+    })
+  } catch (err) {
+    await invalidatePassportMagicLink(token)
+    throw err
+  }
 
   return {
     ok: true,
