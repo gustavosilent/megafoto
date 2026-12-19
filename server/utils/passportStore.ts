@@ -250,6 +250,7 @@ export async function findOrMigratePassportByKey(
       .set({ passportId: target.id })
       .where(and(eq(tags.passport, keyDigest), isNull(tags.passportId)))
     const p = toActivePassportFromDb(target)
+    await syncPassportBadgesAndLikes(p, null)
     return { passport: p, status: p.status }
   }
   if (isDatabaseConfigured()) return null
@@ -278,7 +279,9 @@ export async function findOrMigratePassportByKey(
     if (!t.passport_id) t.passport_id = record.id
   }
   store.save()
-  return { passport: toActivePassportFromLocal(record), status: record.status }
+  const p = toActivePassportFromLocal(record)
+  await syncPassportBadgesAndLikes(p, null)
+  return { passport: p, status: record.status }
 }
 
 export async function touchPassportLastSeen(passport: ActivePassport): Promise<void> {
@@ -411,20 +414,202 @@ export async function findMergeConflicts(
   return conflicts
 }
 
+export async function syncPassportBadgesAndLikes(
+  passport: ActivePassport,
+  callerOwnerToken: string | null
+): Promise<{ badges: number; likes: number }> {
+  const result = { badges: 0, likes: 0 }
+  const db = getDb()
+
+  if (db) {
+    const ownedTagRows = await db
+      .select({ matchId: tags.match_id, ownerToken: tags.owner_token })
+      .from(tags)
+      .where(or(eq(tags.passportId, passport.id), eq(tags.passport, passport.keyDigest)))
+
+    const badgePairMap = new Map<string, { matchId: string; owner: string }>()
+    const ownerTokens = new Set<string>()
+
+    for (const row of ownedTagRows) {
+      if (!row.ownerToken) continue
+      ownerTokens.add(row.ownerToken)
+      const owner = digest(row.matchId + ':' + row.ownerToken)
+      badgePairMap.set(`${row.matchId}|${owner}`, { matchId: row.matchId, owner })
+    }
+
+    if (callerOwnerToken) {
+      ownerTokens.add(callerOwnerToken)
+      const allMatches = await listAllMatchConfigs({ publishedOnly: false })
+      for (const m of allMatches) {
+        const owner = digest(m.id + ':' + callerOwnerToken)
+        badgePairMap.set(`${m.id}|${owner}`, { matchId: m.id, owner })
+      }
+    }
+
+    if (badgePairMap.size) {
+      const existingBadges = await db
+        .select({
+          matchId: challengeBadges.matchId,
+          revision: challengeBadges.revision,
+          challengeId: challengeBadges.challengeId
+        })
+        .from(challengeBadges)
+        .where(eq(challengeBadges.passportId, passport.id))
+      const badgeKeys = new Set(existingBadges.map(b => `${b.matchId}|${b.revision}|${b.challengeId}`))
+
+      for (const entry of badgePairMap.values()) {
+        const rows = await db
+          .select()
+          .from(challengeBadges)
+          .where(and(
+            eq(challengeBadges.matchId, entry.matchId),
+            eq(challengeBadges.owner, entry.owner),
+            isNull(challengeBadges.passportId)
+          ))
+        for (const b of rows) {
+          const k = `${b.matchId}|${b.revision}|${b.challengeId}`
+          if (badgeKeys.has(k)) {
+            await db.delete(challengeBadges).where(and(
+              eq(challengeBadges.matchId, b.matchId),
+              eq(challengeBadges.revision, b.revision),
+              eq(challengeBadges.owner, b.owner),
+              eq(challengeBadges.challengeId, b.challengeId)
+            ))
+          } else {
+            await db
+              .update(challengeBadges)
+              .set({ passportId: passport.id })
+              .where(and(
+                eq(challengeBadges.matchId, b.matchId),
+                eq(challengeBadges.revision, b.revision),
+                eq(challengeBadges.owner, b.owner),
+                eq(challengeBadges.challengeId, b.challengeId)
+              ))
+            badgeKeys.add(k)
+            result.badges += 1
+          }
+        }
+      }
+    }
+
+    if (ownerTokens.size) {
+      const existingLikes = await db
+        .select({ tagId: reactions.tagId })
+        .from(reactions)
+        .where(eq(reactions.passportId, passport.id))
+      const likedSet = new Set(existingLikes.map(r => r.tagId))
+
+      for (const token of ownerTokens) {
+        const candidateReactions = await db
+          .select({ tagId: reactions.tagId, actor: reactions.actor })
+          .from(reactions)
+          .where(and(
+            isNull(reactions.passportId),
+            sql`${reactions.actor} = encode(sha256(convert_to(${reactions.tagId}::text || ${token}, 'UTF8')), 'hex')`
+          ))
+        for (const r of candidateReactions) {
+          if (likedSet.has(r.tagId)) {
+            await db.delete(reactions).where(and(eq(reactions.tagId, r.tagId), eq(reactions.actor, r.actor)))
+          } else {
+            await db
+              .update(reactions)
+              .set({ passportId: passport.id })
+              .where(and(eq(reactions.tagId, r.tagId), eq(reactions.actor, r.actor)))
+            likedSet.add(r.tagId)
+            result.likes += 1
+          }
+        }
+      }
+    }
+
+    return result
+  }
+
+  if (isDatabaseConfigured()) return result
+
+  const store = localPassportStore()
+  const badgePairSet = new Set<string>()
+  const ownerTokens = new Set<string>()
+
+  for (const tag of store.tags) {
+    if ((tag.passport_id === passport.id || tag.passport === passport.keyDigest) && tag.owner_token) {
+      ownerTokens.add(tag.owner_token)
+      badgePairSet.add(`${tag.match_id}|${digest(tag.match_id + ':' + tag.owner_token)}`)
+    }
+  }
+  if (callerOwnerToken) {
+    ownerTokens.add(callerOwnerToken)
+    for (const m of store.matches) {
+      badgePairSet.add(`${m.id}|${digest(m.id + ':' + callerOwnerToken)}`)
+    }
+  }
+
+  let changed = false
+  if (badgePairSet.size) {
+    const badgeKeys = new Set(
+      store.badges
+        .filter(b => b.passportId === passport.id)
+        .map(b => `${b.matchId}|${b.revision}|${b.challengeId}`)
+    )
+    for (let i = store.badges.length - 1; i >= 0; i--) {
+      const b = store.badges[i]!
+      if (b.passportId || !badgePairSet.has(`${b.matchId}|${b.owner}`)) continue
+      const k = `${b.matchId}|${b.revision}|${b.challengeId}`
+      if (badgeKeys.has(k)) {
+        store.badges.splice(i, 1)
+      } else {
+        b.passportId = passport.id
+        badgeKeys.add(k)
+        result.badges += 1
+      }
+      changed = true
+    }
+  }
+
+  if (ownerTokens.size) {
+    for (const tag of store.tags) {
+      if (!Array.isArray(tag.reactions) || !tag.reactions.length) continue
+      const normalized = normalizeLocalReactions(tag.reactions)
+      const targetActors = new Set([...ownerTokens].map(t => digest(tag.id + t)))
+      let hasPassportLike = normalized.some(r => r.passportId === passport.id)
+      let tagChanged = false
+      const next = []
+      for (const r of normalized) {
+        if (!r.passportId && targetActors.has(r.actor)) {
+          tagChanged = true
+          if (!hasPassportLike) {
+            next.push({ actor: r.actor, passportId: passport.id })
+            hasPassportLike = true
+            result.likes += 1
+          }
+        } else {
+          next.push(r)
+        }
+      }
+      if (tagChanged) {
+        tag.reactions = next
+        changed = true
+      }
+    }
+  }
+
+  if (changed) store.save()
+  return result
+}
+
 export async function mergeOwnerSessionIntoPassport(
   ownerToken: string | null,
   passport: ActivePassport,
   opts?: { skipTagIds?: string[]; mergeTags?: boolean }
 ): Promise<{ merged: PassportMergeSummary; conflicts: PassportMergeConflict[] }> {
   const merged: PassportMergeSummary = { tags: 0, badges: 0, likes: 0 }
-  if (!ownerToken) return { merged, conflicts: [] }
   const mergeTags = opts?.mergeTags !== false
   const skip = new Set(opts?.skipTagIds || [])
   const matches = await listAllMatchConfigs({ publishedOnly: true })
   const db = getDb()
 
   if (db) {
-    if (mergeTags) {
+    if (ownerToken && mergeTags) {
       const [passportTags, ownerTags] = await Promise.all([
         db
           .select({ matchId: tags.match_id })
@@ -460,79 +645,9 @@ export async function mergeOwnerSessionIntoPassport(
       }
     }
 
-    // Merge challenge badges earned by this device session
-    const allMatches = await listAllMatchConfigs({ publishedOnly: false })
-    const ownerDigests = allMatches.map(m => ({ matchId: m.id, owner: digest(m.id + ':' + ownerToken) }))
-    const existingBadges = await db
-      .select({
-        matchId: challengeBadges.matchId,
-        revision: challengeBadges.revision,
-        challengeId: challengeBadges.challengeId
-      })
-      .from(challengeBadges)
-      .where(eq(challengeBadges.passportId, passport.id))
-    const badgeKeys = new Set(existingBadges.map(b => `${b.matchId}|${b.revision}|${b.challengeId}`))
-    for (const entry of ownerDigests) {
-      const rows = await db
-        .select()
-        .from(challengeBadges)
-        .where(and(
-          eq(challengeBadges.matchId, entry.matchId),
-          eq(challengeBadges.owner, entry.owner),
-          isNull(challengeBadges.passportId)
-        ))
-      for (const b of rows) {
-        const k = `${b.matchId}|${b.revision}|${b.challengeId}`
-        if (badgeKeys.has(k)) {
-          await db.delete(challengeBadges).where(and(
-            eq(challengeBadges.matchId, b.matchId),
-            eq(challengeBadges.revision, b.revision),
-            eq(challengeBadges.owner, b.owner),
-            eq(challengeBadges.challengeId, b.challengeId)
-          ))
-        } else {
-          await db
-            .update(challengeBadges)
-            .set({ passportId: passport.id })
-            .where(and(
-              eq(challengeBadges.matchId, b.matchId),
-              eq(challengeBadges.revision, b.revision),
-              eq(challengeBadges.owner, b.owner),
-              eq(challengeBadges.challengeId, b.challengeId)
-            ))
-          badgeKeys.add(k)
-          merged.badges += 1
-        }
-      }
-    }
-
-    // Merge likes given by this device session
-    const candidateReactions = await db
-      .select({ tagId: reactions.tagId, actor: reactions.actor })
-      .from(reactions)
-      .where(and(
-        isNull(reactions.passportId),
-        sql`${reactions.actor} = encode(sha256(convert_to(${reactions.tagId}::text || ${ownerToken}, 'UTF8')), 'hex')`
-      ))
-    if (candidateReactions.length) {
-      const existingLikes = await db
-        .select({ tagId: reactions.tagId })
-        .from(reactions)
-        .where(eq(reactions.passportId, passport.id))
-      const likedSet = new Set(existingLikes.map(r => r.tagId))
-      for (const r of candidateReactions) {
-        if (likedSet.has(r.tagId)) {
-          await db.delete(reactions).where(and(eq(reactions.tagId, r.tagId), eq(reactions.actor, r.actor)))
-        } else {
-          await db
-            .update(reactions)
-            .set({ passportId: passport.id })
-            .where(and(eq(reactions.tagId, r.tagId), eq(reactions.actor, r.actor)))
-          likedSet.add(r.tagId)
-          merged.likes += 1
-        }
-      }
-    }
+    const synced = await syncPassportBadgesAndLikes(passport, ownerToken)
+    merged.badges = synced.badges
+    merged.likes = synced.likes
 
     const conflicts = await findMergeConflicts(passport, ownerToken, matches)
     return { merged, conflicts }
@@ -543,7 +658,7 @@ export async function mergeOwnerSessionIntoPassport(
   const store = localPassportStore()
   let changed = false
 
-  if (mergeTags) {
+  if (ownerToken && mergeTags) {
     const existingMatches = new Set(
       store.tags
         .filter(t => t.passport_id === passport.id || t.passport === passport.keyDigest)
@@ -575,45 +690,10 @@ export async function mergeOwnerSessionIntoPassport(
     }
   }
 
-  const badgeKeys = new Set(
-    store.badges
-      .filter(b => b.passportId === passport.id)
-      .map(b => `${b.matchId}|${b.revision}|${b.challengeId}`)
-  )
-  const ownerBadgeDigests = new Map(store.matches.map(m => [m.id, digest(m.id + ':' + ownerToken)]))
-  for (let i = store.badges.length - 1; i >= 0; i--) {
-    const b = store.badges[i]!
-    if (b.passportId || ownerBadgeDigests.get(b.matchId) !== b.owner) continue
-    const k = `${b.matchId}|${b.revision}|${b.challengeId}`
-    if (badgeKeys.has(k)) {
-      store.badges.splice(i, 1)
-    } else {
-      b.passportId = passport.id
-      badgeKeys.add(k)
-      merged.badges += 1
-    }
-    changed = true
-  }
-
-  for (const tag of store.tags) {
-    if (!Array.isArray(tag.reactions) || !tag.reactions.length) continue
-    const normalized = normalizeLocalReactions(tag.reactions)
-    const targetActor = digest(tag.id + ownerToken)
-    const hasPassportLike = normalized.some(r => r.passportId === passport.id)
-    const guestIdx = normalized.findIndex(r => !r.passportId && r.actor === targetActor)
-    if (guestIdx >= 0) {
-      if (hasPassportLike) {
-        normalized.splice(guestIdx, 1)
-      } else {
-        normalized[guestIdx] = { actor: normalized[guestIdx]!.actor, passportId: passport.id }
-        merged.likes += 1
-      }
-      tag.reactions = normalized
-      changed = true
-    }
-  }
-
   if (changed) store.save()
+  const synced = await syncPassportBadgesAndLikes(passport, ownerToken)
+  merged.badges = synced.badges
+  merged.likes = synced.likes
   const conflicts = await findMergeConflicts(passport, ownerToken, matches)
   return { merged, conflicts }
 }
@@ -804,6 +884,27 @@ export async function createPassportMagicLink(opts: {
   return token
 }
 
+export async function invalidatePassportMagicLink(rawToken: string): Promise<void> {
+  if (!/^[a-f0-9]{64}$/.test(rawToken)) return
+  const tokenDigest = digest(rawToken)
+  const now = new Date()
+  const db = getDb()
+  if (db) {
+    await db
+      .update(passportMagicLinks)
+      .set({ usedAt: now })
+      .where(and(eq(passportMagicLinks.tokenDigest, tokenDigest), isNull(passportMagicLinks.usedAt)))
+    return
+  }
+  if (isDatabaseConfigured()) return
+  const store = localPassportStore()
+  const link = store.magicLinks.find(l => l.tokenDigest === tokenDigest && !l.usedAt)
+  if (link) {
+    link.usedAt = now.toISOString()
+    store.save()
+  }
+}
+
 export async function consumePassportMagicLink(rawToken: string): Promise<{
   passport: ActivePassport
   purpose: 'login' | 'verify_email'
@@ -953,6 +1054,7 @@ export async function getPassportAccountDetails(
   const challengeTitlesByMatch = new Map(published.map(m => [m.id, resolveChallengeTitles(m)]))
 
   const pendingEmail = await getPendingVerificationEmail(passport.id)
+  await syncPassportBadgesAndLikes(passport, ownerToken)
   const conflicts = await findMergeConflicts(passport, ownerToken, published)
 
   let tagRows: Array<{

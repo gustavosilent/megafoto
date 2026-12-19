@@ -49,8 +49,10 @@ export async function sendPassportMagicLinkEmail(opts: {
   displayName?: string
 }): Promise<{ delivered: 'resend' | 'local' }> {
   const config = useRuntimeConfig()
-  const apiKey = String(config.resendApiKey || '').trim()
-  const from = String(config.resendFromEmail || '').trim()
+  const cleanEnv = (value: unknown) =>
+    String(value ?? '').trim().replace(/^["']|["']$/g, '')
+  const apiKey = cleanEnv(process.env.RESEND_API_KEY || process.env.NUXT_RESEND_API_KEY || config.resendApiKey)
+  const from = cleanEnv(process.env.RESEND_FROM_EMAIL || process.env.NUXT_RESEND_FROM_EMAIL || config.resendFromEmail)
   const disabledExternal = process.env.G360_DISABLE_EXTERNAL_EMAIL === '1'
 
   if (!apiKey || !from || disabledExternal) {
@@ -63,9 +65,15 @@ export async function sendPassportMagicLinkEmail(opts: {
       })
       return { delivered: 'local' }
     }
+    console.error('[mailer:resend] missing env', {
+      hasApiKey: Boolean(apiKey),
+      hasFrom: Boolean(from)
+    })
     throw createError({
       statusCode: 503,
-      message: 'O envio de e-mail ainda não está configurado neste ambiente.'
+      message: !apiKey
+        ? 'RESEND_API_KEY não configurada no servidor.'
+        : 'RESEND_FROM_EMAIL não configurado no servidor.'
     })
   }
 
@@ -135,14 +143,39 @@ export async function sendPassportMagicLinkEmail(opts: {
       })
     })
     if (!response.ok) {
+      let errBody: { name?: string; message?: string } | null = null
+      try {
+        errBody = await response.json() as { name?: string; message?: string }
+      } catch {
+        errBody = null
+      }
+      const errMsg = String(errBody?.message || '')
+      console.error('[mailer:resend] api error', {
+        status: response.status,
+        name: errBody?.name,
+        message: errMsg,
+        from
+      })
+      let userMessage = 'Não conseguimos enviar o e-mail agora. Tenta de novo em alguns instantes.'
+      if (response.status === 401) {
+        userMessage = 'Chave RESEND_API_KEY inválida ou revogada. Confere a configuração no servidor.'
+      } else if (
+        response.status === 403 ||
+        /domain is not verified|testing emails|verify a domain/i.test(errMsg)
+      ) {
+        userMessage = 'Domínio de envio ainda não verificado na Resend (ou chave em modo de teste restrito ao e-mail da conta).'
+      } else if (response.status === 422) {
+        userMessage = 'Remetente RESEND_FROM_EMAIL ou destinatário inválido na Resend.'
+      }
       throw createError({
         statusCode: 502,
-        message: 'Não conseguimos enviar o e-mail agora. Tenta de novo em alguns instantes.'
+        message: userMessage
       })
     }
     return { delivered: 'resend' }
   } catch (err) {
     if ((err as { statusCode?: number }).statusCode === 502) throw err
+    console.error('[mailer:resend] network error', (err as Error)?.message)
     throw createError({
       statusCode: 502,
       message: 'Não conseguimos enviar o e-mail agora. Tenta de novo em alguns instantes.'

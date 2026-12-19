@@ -207,5 +207,26 @@ test('passport accounts migration (0002) is idempotent and enforces active email
       [p2.id]
     )
     assert.deepEqual(summary.rows[0], { tags: 1, likes: 1, badges: 1 })
+
+    // Backfill legacy challenge_badges (passport_id IS NULL) via tag owner_token digest
+    await db.query(
+      `INSERT INTO challenge_badges (match_id, revision, challenge_id, owner_digest, passport_id)
+       VALUES ($1::uuid, 'rev', 'legacy-target', encode(sha256(convert_to($1::text || ':dev-1', 'UTF8')), 'hex'), NULL)`,
+      [matchId]
+    )
+    await db.query(
+      `UPDATE challenge_badges b
+       SET passport_id = t.passport_id
+       FROM tags t
+       WHERE b.passport_id IS NULL
+         AND t.passport_id IS NOT NULL
+         AND t.owner_token IS NOT NULL
+         AND b.match_id = t.match_id
+         AND b.owner_digest = encode(sha256(convert_to(t.match_id::text || ':' || t.owner_token, 'UTF8')), 'hex')`
+    )
+    const backfilled = await db.query(
+      `SELECT passport_id FROM challenge_badges WHERE challenge_id = 'legacy-target'`
+    )
+    assert.equal(backfilled.rows[0]?.passport_id, p2.id)
   } finally { await db.close() }
 })

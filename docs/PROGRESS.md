@@ -352,3 +352,13 @@ git diff --check
 - Aplicar `drizzle/0002_passport_accounts.sql` em staging/Neon fora de transação e validar `pg_index.indisvalid` antes de deploy.
 - Configurar `RESEND_API_KEY` e `RESEND_FROM_EMAIL` verificados na Vercel e testar entrega real de Magic Link (SPF/DKIM/DMARC).
 - Validar visualmente `/passaporte`, o drawer e a aba `PASSAPORTES` em dispositivos físicos (iOS Safari e Android Chrome) e com fontes online carregadas.
+
+## Correções de produção · backfill de desafios/likes e diagnóstico da Resend
+
+- **Backfill automático (`server/utils/passportStore.ts`)**: contas migradas antes tinham `tags.passport_id` preenchido, mas `challenge_badges.passport_id` e `story_reactions.passport_id` continuavam `NULL`. Adicionado `syncPassportBadgesAndLikes(passport, callerOwnerToken)` que reconcilia badges e curtidas pelos `(match_id, owner_token)` de todas as marcações vinculadas ao Passaporte (além do `owner_token` atual), chamado em `findOrMigratePassportByKey`, `mergeOwnerSessionIntoPassport` e `getPassportAccountDetails`.
+- **Resend (`server/utils/mailer.ts` e `server/api/passport/email.post.ts`)**: leitura em runtime de `process.env.RESEND_API_KEY` / `RESEND_FROM_EMAIL` (com fallback para `NUXT_*` e `runtimeConfig`) e remoção de aspas acidentais; logs estruturados no servidor sem segredos/URLs/tokens; mensagens acionáveis para `401` (chave inválida), `403` (domínio não verificado / modo teste), `422` (remetente/destinatário inválido) e variáveis ausentes; `invalidatePassportMagicLink` invalida o link pendente quando o envio falha para não deixar `pendingEmail` preso.
+- **Regressões e verificações**:
+  - `HOME=/tmp NUXT_TELEMETRY_DISABLED=1 npm run typecheck && HOME=/tmp NUXT_TELEMETRY_DISABLED=1 npm run build -- --dotenv /private/tmp/g360-m6-empty.env && git diff --check` — passou.
+  - `NODE_PATH=/private/tmp/g360-checks/node_modules node --test tests/{design,branding,analytics,crops,database,navigation,qr}.mjs` — 15/15 passaram (incluindo backfill SQL de `challenge_badges.passport_id` no PGlite em `tests/database.mjs`).
+  - Execução direta de `tests/passport.mjs` contra servidor local — `PASSPORT_SUITE_OK` (incluindo backfill de badge não vinculado aberto a partir de outro navegador).
+  - `tests/placement.mjs` falhou em `tests/links.mjs:39` (`Encontrar um amigo` dentro de `UserTag.vue` foi comentado em `2cc8ac5` preservando edição local; o botão do dock fica oculto com o card aberto em `390×844`). Não revertida a edição do usuário.
