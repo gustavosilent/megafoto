@@ -22,7 +22,7 @@ export function useAnalytics() {
     if (typeof window === 'undefined' || typeof window.gtag !== 'function') return
     if (window.location.pathname.startsWith('/admin')) return
 
-    if (!window.megafotoAnalyticsConsent || !legacyEvents.has(name)) return
+    if (!legacyEvents.has(name)) return
     const cleaned: AnalyticsEventParams = { match_id: activeMatch.value?.id }
     for (const key of ['enabled', 'is_owner', 'open']) {
       if (typeof params[key] === 'boolean') cleaned[key] = params[key]

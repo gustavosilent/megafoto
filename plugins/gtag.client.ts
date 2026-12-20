@@ -1,13 +1,12 @@
 declare global {
   interface Window {
-    megafotoAnalyticsConsent?: boolean
     dataLayer?: unknown[]
     gtag?: (...args: unknown[]) => void
   }
 }
 
 export default defineNuxtPlugin(() => {
-  if (!import.meta.client || window.megafotoAnalyticsConsent !== true) return
+  if (!import.meta.client) return
   if (location.search || location.hash || location.pathname.startsWith('/admin')) return
 
   const runtimeConfig = useRuntimeConfig()
@@ -48,7 +47,7 @@ export default defineNuxtPlugin(() => {
   }
 
   function sendPageView(path: string): void {
-    if (path.startsWith('/admin') || !window.megafotoAnalyticsConsent) return
+    if (path.startsWith('/admin')) return
     try {
       window.gtag?.('event', 'page_view', {
         page_path: '/', page_location: location.origin + '/', page_referrer: '', page_title: 'GREMIO360'
